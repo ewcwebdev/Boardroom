@@ -1,0 +1,59 @@
+{
+  "name": "ewc-boardroom",
+  "private": true,
+  "version": "1.0.0",
+  "type": "commonjs",
+  "main": "electron/main.js",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "electron:dev": "concurrently \"vite\" \"wait-on tcp:5173 && electron .\"",
+    "dist": "npm run build && electron-builder",
+    "export:context": "node scripts/export-context.js"
+  },
+  "build": {
+    "appId": "com.ewc.boardroom",
+    "productName": "EWC Boardroom",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": "nsis",
+      "icon": "src/assets/ewc-logo.ico"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": true,
+      "runAfterFinish": true
+    }
+  },
+  "dependencies": {
+    "@azure/communication-calling": "^1.43.1",
+    "@azure/communication-common": "^2.4.2",
+    "@azure/communication-identity": "^1.3.1",
+    "@azure/msal-node": "^5.2.3",
+    "firebase": "^10.12.2",
+    "framer-motion": "^11.2.10",
+    "lucide-react": "^0.383.0",
+    "react": "^18.2.0",
+    "react-dom": "^18.2.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.0.0",
+    "@types/react": "^18.2.66",
+    "@types/react-dom": "^18.2.22",
+    "@vitejs/plugin-react": "^4.2.1",
+    "concurrently": "^8.2.2",
+    "electron": "^30.5.1",
+    "electron-builder": "^24.13.3",
+    "eslint": "^8.57.0",
+    "tailwindcss": "^4.0.0",
+    "vite": "^5.2.0",
+    "wait-on": "^7.2.0"
+  }
+}
