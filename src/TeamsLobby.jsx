@@ -28,11 +28,19 @@ import {
   Activity,
   MessageSquare,
   Check,
+  Circle,
+  Pause,
+  Play,
+  Square,
+  Sparkles,
+  Trash2,
+  ClipboardList,
+  UserPlus,
+  Save,
 } from 'lucide-react';
 
 const ALONE_TIMEOUT_MS = 30 * 60 * 1000;
 
-// Hardware-agnostic auto-detection keywords (works with Poly, Logitech, Jabra, Yealink, Owl, home setups)
 const CONFERENCE_KEYWORDS = [
   'poly',
   'logitech',
@@ -63,7 +71,6 @@ export function pickBestHardwareDevice(devices, preferredLabel, kind = 'audio') 
   if (!Array.isArray(devices) || devices.length === 0) return null;
   const labelOf = (d) => String(d?.name || d?.label || '').trim();
 
-  // 1. Exact saved preference from System Admin Center
   if (preferredLabel) {
     const exact = devices.find(
       (d) => labelOf(d).toLowerCase() === preferredLabel.toLowerCase()
@@ -71,14 +78,12 @@ export function pickBestHardwareDevice(devices, preferredLabel, kind = 'audio') 
     if (exact) return exact;
   }
 
-  // 2. Auto-detect known conference hardware
   const confMatch = devices.find((d) => {
     const lower = labelOf(d).toLowerCase();
     return CONFERENCE_KEYWORDS.some((kw) => lower.includes(kw));
   });
   if (confMatch) return confMatch;
 
-  // 3. For audio, avoid TV/HDMI monitor outputs if a non-HDMI device exists
   if (kind === 'audio') {
     const nonHdmi = devices.find((d) => {
       const lower = labelOf(d).toLowerCase();
@@ -89,6 +94,17 @@ export function pickBestHardwareDevice(devices, preferredLabel, kind = 'audio') 
 
   return devices[0];
 }
+
+const formatDuration = (totalSeconds) => {
+  const secs = Math.max(0, Math.floor(totalSeconds || 0));
+  const hrs = Math.floor(secs / 3600);
+  const mins = Math.floor((secs % 3600) / 60);
+  const rem = secs % 60;
+  if (hrs > 0) {
+    return `${hrs}:${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+  }
+  return `${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+};
 
 const getEmoji = (typeString) => {
   if (!typeString) return '👍';
@@ -117,6 +133,13 @@ const getRawId = (identifier) => {
     return identifier.communicationUser.communicationUserId || 'user';
   if (identifier.phoneNumber) return identifier.phoneNumber.phoneNumber || 'phone';
   return identifier.id || 'unknown';
+};
+
+const namesMatch = (a, b) => {
+  const ca = String(a || '').trim().toLowerCase();
+  const cb = String(b || '').trim().toLowerCase();
+  if (!ca || !cb) return false;
+  return ca === cb || ca.includes(cb) || cb.includes(ca);
 };
 
 // --- REMOTE PARTICIPANT STREAM TRACKER (Camera OR ScreenSharing) ---
@@ -244,7 +267,7 @@ const TeamsLobby = ({
 
   const [lobbyUsers, setLobbyUsers] = useState([]);
   const [activeUsers, setActiveUsers] = useState([]);
-  const [isRecording, setIsRecording] = useState(false);
+  const [isTeamsCloudRecording, setIsTeamsCloudRecording] = useState(false);
   const [isLocalMicMuted, setIsLocalMicMuted] = useState(false);
   const [isLocalVideoOn, setIsLocalVideoOn] = useState(true);
   const [isPipVisible, setIsPipVisible] = useState(true);
@@ -254,11 +277,30 @@ const TeamsLobby = ({
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
   const [confirmKickKey, setConfirmKickKey] = useState(null);
   const [pinnedUserId, setPinnedUserId] = useState(null);
-  const [chatNotifyState, setChatNotifyState] = useState('idle'); // 'idle' | 'sending' | 'sent'
+  const [chatNotifyState, setChatNotifyState] = useState('idle');
+
+  // --- ROLL CALL / ATTENDANCE DRAWER STATE (Touchscreen) ---
+  const [isAttendanceOpen, setIsAttendanceOpen] = useState(false);
+  const [loadingRoster, setLoadingRoster] = useState(false);
+  const [committeeRoster, setCommitteeRoster] = useState([]);
+  const [attendanceMap, setAttendanceMap] = useState({});
+  const [offlineGuests, setOfflineGuests] = useState([]);
+  const [newGuestName, setNewGuestName] = useState('');
+  const [linkedMeetingId, setLinkedMeetingId] = useState('');
+  const [savingAttendance, setSavingAttendance] = useState(false);
+  const [attendanceSavedBanner, setAttendanceSavedBanner] = useState('');
+  const [attendanceError, setAttendanceError] = useState('');
 
   const [raisedHandsMap, setRaisedHandsMap] = useState({});
   const [speakingMap, setSpeakingMap] = useState({});
   const [activeReactions, setActiveReactions] = useState([]);
+
+  // --- LOCAL $0 MEETING RECORDER & AI MINUTES STATE ---
+  const [localRecState, setLocalRecState] = useState('idle');
+  const [localRecSeconds, setLocalRecSeconds] = useState(0);
+  const [localRecMode, setLocalRecMode] = useState('');
+  const [localRecResult, setLocalRecResult] = useState(null);
+  const [localRecError, setLocalRecError] = useState('');
 
   const [micLevel, setMicLevel] = useState(0);
   const [activeAudioInfo, setActiveAudioInfo] = useState({
@@ -286,6 +328,21 @@ const TeamsLobby = ({
   const activeAudioInfoRef = useRef(activeAudioInfo);
   const kioskConfigRef = useRef(kioskConfig);
 
+  // Local recorder refs (live in tvWindow)
+  const mediaRecorderRef = useRef(null);
+  const recAudioCtxRef = useRef(null);
+  const recStreamsRef = useRef([]);
+  const recTimerRef = useRef(null);
+  const localRecIdRef = useRef('');
+  const localRecStateRef = useRef('idle');
+  const localRecSecondsRef = useRef(0);
+  const localRecModeRef = useRef('');
+  const localRecResultRef = useRef(null);
+  const localRecErrorRef = useRef('');
+  const speakerLogRef = useRef([]);
+  const seenRemoteAttendeesRef = useRef(new Set());
+  const lastSpeakerStampRef = useRef({ speaker: '', sec: -10 });
+
   useEffect(() => {
     pinnedUserIdRef.current = pinnedUserId;
   }, [pinnedUserId]);
@@ -308,14 +365,108 @@ const TeamsLobby = ({
   const isPrivacyActive = isLocalMicMuted && !isLocalVideoOn;
   const hasActiveOverrides = isLocalMicMuted || !isLocalVideoOn || isPrivacyActive;
 
-  // --- TV: LISTEN FOR PIP TOGGLE (WITH CLEANUP) ---
+  // --- TOUCHSCREEN: LOAD COMMITTEE ROSTER FOR ROLL CALL ---
+  const loadCommitteeRosterForRollCall = useCallback(async () => {
+    if (screenRole !== 'touch' || isExternal || !committeeName || !window.api?.kioskGetRoster) {
+      return;
+    }
+    setLoadingRoster(true);
+    setAttendanceError('');
+    try {
+      const res = await window.api.kioskGetRoster(committeeName);
+      const rosterList = res.roster || [];
+      setCommitteeRoster(rosterList);
+      setLinkedMeetingId(res.meetingId || '');
+      setOfflineGuests(Array.isArray(res.offlineGuests) ? res.offlineGuests : []);
+
+      // Initialize attendance map: preserve existing saved entries, default others to Absent ('A')
+      const initialMap = { ...(res.existingAttendance || {}) };
+      rosterList.forEach((member) => {
+        if (!initialMap[member.entraId]) {
+          initialMap[member.entraId] = 'A';
+        }
+      });
+      setAttendanceMap(initialMap);
+    } catch (err) {
+      setAttendanceError(err?.message || 'Could not load committee roster.');
+    } finally {
+      setLoadingRoster(false);
+    }
+  }, [screenRole, isExternal, committeeName]);
+
+  useEffect(() => {
+    if (screenRole === 'touch' && !isExternal && committeeName) {
+      loadCommitteeRosterForRollCall();
+    }
+  }, [screenRole, isExternal, committeeName, loadCommitteeRosterForRollCall]);
+
+  // Auto-mark matching remote Teams callers as Present ('P') whenever they join!
+  useEffect(() => {
+    if (screenRole !== 'touch' || committeeRoster.length === 0 || activeUsers.length === 0) return;
+    setAttendanceMap((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const member of committeeRoster) {
+        const isInTeams = activeUsers.some((u) => namesMatch(u.displayName, member.name));
+        if (isInTeams && next[member.entraId] !== 'P') {
+          next[member.entraId] = 'P';
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [screenRole, committeeRoster, activeUsers]);
+
+  const handleSaveAttendance = async () => {
+    if (!committeeName || savingAttendance) return;
+    setSavingAttendance(true);
+    setAttendanceError('');
+    setAttendanceSavedBanner('');
+    try {
+      const res = await window.api.kioskSaveAttendance({
+        committeeName,
+        meetingId: linkedMeetingId,
+        attendance: attendanceMap,
+        offlineGuests,
+      });
+      if (res?.meetingId) setLinkedMeetingId(res.meetingId);
+      setAttendanceSavedBanner(
+        `Saved ${res?.presentCount ?? 0} Present to today's meeting record!`
+      );
+      setTimeout(() => setAttendanceSavedBanner(''), 5000);
+    } catch (err) {
+      setAttendanceError(err?.message || 'Failed to save attendance.');
+    } finally {
+      setSavingAttendance(false);
+    }
+  };
+
+  const handleAddOfflineGuest = () => {
+    const clean = newGuestName.trim();
+    if (!clean) return;
+    const guestId = `guest-${Date.now()}`;
+    setOfflineGuests((prev) => [...prev, { id: guestId, name: clean }]);
+    setAttendanceMap((prev) => ({ ...prev, [guestId]: 'P' }));
+    setNewGuestName('');
+  };
+
+  const handleRemoveOfflineGuest = (guestId) => {
+    setOfflineGuests((prev) => prev.filter((g) => g.id !== guestId));
+    setAttendanceMap((prev) => {
+      const copy = { ...prev };
+      delete copy[guestId];
+      return copy;
+    });
+  };
+
+  // --- TV: LISTEN FOR PIP TOGGLE ---
   useEffect(() => {
     if (screenRole !== 'tv' || !window.api?.onPipToggled) return;
     const unsub = window.api.onPipToggled((isVisible) => setIsPipVisible(isVisible));
     return () => unsub?.();
   }, [screenRole]);
 
-  // --- TOUCHSCREEN: RECEIVE LIVE ROSTER & TELEMETRY FROM TV (WITH CLEANUP) ---
+  // --- TOUCHSCREEN: RECEIVE LIVE ROSTER, AUDIO TELEMETRY & RECORDING STATE ---
   useEffect(() => {
     if (screenRole !== 'touch' || !window.api?.onRosterReceived) return;
 
@@ -324,7 +475,7 @@ const TeamsLobby = ({
       setCallError(data.callError || '');
       setLobbyUsers(data.lobbyUsers || []);
       setActiveUsers(data.activeUsers || []);
-      setIsRecording(Boolean(data.isRecording));
+      setIsTeamsCloudRecording(Boolean(data.isRecording));
       setIsLocalMicMuted(Boolean(data.isLocalMicMuted));
       setIsLocalVideoOn(data.isLocalVideoOn !== false);
       setRaisedHandsMap(data.raisedHandsMap || {});
@@ -338,6 +489,12 @@ const TeamsLobby = ({
         setShowIdleWarning(data.showIdleWarning);
       }
 
+      if (data.localRecState) setLocalRecState(data.localRecState);
+      if (typeof data.localRecSeconds === 'number') setLocalRecSeconds(data.localRecSeconds);
+      if (data.localRecMode !== undefined) setLocalRecMode(data.localRecMode);
+      if (data.localRecResult !== undefined) setLocalRecResult(data.localRecResult);
+      if (data.localRecError !== undefined) setLocalRecError(data.localRecError);
+
       if (data.newReaction) {
         setActiveReactions((prev) => [...prev, data.newReaction]);
         setTimeout(() => {
@@ -349,7 +506,7 @@ const TeamsLobby = ({
     return () => unsub?.();
   }, [screenRole]);
 
-  // --- TV: MASTER ACS CALL ENGINE ---
+  // --- TV: MASTER ACS CALL + LOCAL DUAL-TRACK RECORDING ENGINE ---
   useEffect(() => {
     if (screenRole !== 'tv') return;
 
@@ -365,6 +522,193 @@ const TeamsLobby = ({
     let intentionalHangup = false;
 
     const availableDevicesRef = { current: { mics: [], speakers: [], cameras: [] } };
+
+    const updateLocalRecState = (nextState, extra = {}) => {
+      localRecStateRef.current = nextState;
+      setLocalRecState(nextState);
+      if (extra.seconds !== undefined) {
+        localRecSecondsRef.current = extra.seconds;
+        setLocalRecSeconds(extra.seconds);
+      }
+      if (extra.mode !== undefined) {
+        localRecModeRef.current = extra.mode;
+        setLocalRecMode(extra.mode);
+      }
+      if (extra.result !== undefined) {
+        localRecResultRef.current = extra.result;
+        setLocalRecResult(extra.result);
+      }
+      if (extra.error !== undefined) {
+        localRecErrorRef.current = extra.error;
+        setLocalRecError(extra.error);
+      }
+    };
+
+    const cleanupRecorderResources = () => {
+      if (recTimerRef.current) {
+        clearInterval(recTimerRef.current);
+        recTimerRef.current = null;
+      }
+      recStreamsRef.current.forEach((s) => {
+        try {
+          s.getTracks().forEach((t) => t.stop());
+        } catch {}
+      });
+      recStreamsRef.current = [];
+      if (recAudioCtxRef.current) {
+        recAudioCtxRef.current.close().catch(() => {});
+        recAudioCtxRef.current = null;
+      }
+      mediaRecorderRef.current = null;
+    };
+
+    const startLocalRecording = async () => {
+      if (localRecStateRef.current === 'recording' || localRecStateRef.current === 'paused') {
+        return;
+      }
+
+      try {
+        speakerLogRef.current = [];
+        lastSpeakerStampRef.current = { speaker: '', sec: -10 };
+
+        (callRef.current?.remoteParticipants || []).forEach((p) => {
+          if (p?.displayName) seenRemoteAttendeesRef.current.add(p.displayName);
+        });
+
+        const { recordingId } = await window.api.recordingStart({
+          committeeName: committeeName || 'Committee',
+        });
+        localRecIdRef.current = recordingId;
+
+        const allDevices = await navigator.mediaDevices.enumerateDevices();
+        const micDevices = allDevices.filter((d) => d.kind === 'audioinput');
+        const chosenMic = pickBestHardwareDevice(
+          micDevices,
+          kioskConfigRef.current?.preferredMicLabel,
+          'audio'
+        );
+
+        const micStream = await navigator.mediaDevices.getUserMedia({
+          audio: chosenMic?.deviceId
+            ? { deviceId: { exact: chosenMic.deviceId } }
+            : true,
+        });
+        recStreamsRef.current.push(micStream);
+
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        const audioCtx = new AudioCtx();
+        recAudioCtxRef.current = audioCtx;
+        const dest = audioCtx.createMediaStreamDestination();
+
+        const micSource = audioCtx.createMediaStreamSource(micStream);
+        micSource.connect(dest);
+
+        let modeLabel = 'Room Mic Only';
+        try {
+          const loopbackStream = await navigator.mediaDevices.getDisplayMedia({
+            audio: true,
+            video: true,
+          });
+          loopbackStream.getVideoTracks().forEach((t) => t.stop());
+          const loopbackAudioTracks = loopbackStream.getAudioTracks();
+          if (loopbackAudioTracks.length > 0) {
+            const audioOnlyStream = new MediaStream(loopbackAudioTracks);
+            recStreamsRef.current.push(audioOnlyStream);
+            const remoteSource = audioCtx.createMediaStreamSource(audioOnlyStream);
+            remoteSource.connect(dest);
+            modeLabel = 'Room + Remote Audio';
+          }
+        } catch (loopErr) {
+          console.warn('System loopback audio unavailable, recording room mic only:', loopErr);
+        }
+
+        const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+          ? 'audio/webm;codecs=opus'
+          : 'audio/webm';
+
+        const recorder = new MediaRecorder(dest.stream, {
+          mimeType,
+          audioBitsPerSecond: 32000,
+        });
+        mediaRecorderRef.current = recorder;
+
+        recorder.ondataavailable = async (event) => {
+          if (event.data && event.data.size > 0 && localRecIdRef.current) {
+            try {
+              const buf = await event.data.arrayBuffer();
+              await window.api.recordingAppendChunk(localRecIdRef.current, buf);
+            } catch (chunkErr) {
+              console.error('Failed to flush recording chunk:', chunkErr);
+            }
+          }
+        };
+
+        recorder.start(10000);
+
+        updateLocalRecState('recording', {
+          seconds: 0,
+          mode: modeLabel,
+          result: null,
+          error: '',
+        });
+
+        recTimerRef.current = setInterval(() => {
+          if (localRecStateRef.current === 'recording') {
+            localRecSecondsRef.current += 1;
+            setLocalRecSeconds(localRecSecondsRef.current);
+          }
+        }, 1000);
+      } catch (err) {
+        console.error('Failed to start local recording:', err);
+        cleanupRecorderResources();
+        updateLocalRecState('error', {
+          error: err?.message || 'Could not start boardroom audio recording.',
+        });
+      }
+    };
+
+    const pauseLocalRecording = () => {
+      const rec = mediaRecorderRef.current;
+      if (rec && rec.state === 'recording') {
+        try {
+          rec.pause();
+          updateLocalRecState('paused');
+        } catch (err) {
+          console.warn('Pause recording error:', err);
+        }
+      }
+    };
+
+    const resumeLocalRecording = () => {
+      const rec = mediaRecorderRef.current;
+      if (rec && rec.state === 'paused') {
+        try {
+          rec.resume();
+          updateLocalRecState('recording');
+        } catch (err) {
+          console.warn('Resume recording error:', err);
+        }
+      }
+    };
+
+    const stopLocalRecording = async () => {
+      const rec = mediaRecorderRef.current;
+      if (!rec) return;
+
+      await new Promise((resolve) => {
+        const finish = () => setTimeout(resolve, 350);
+        rec.addEventListener('stop', finish, { once: true });
+        try {
+          if (rec.state !== 'inactive') rec.stop();
+          else resolve();
+        } catch {
+          resolve();
+        }
+      });
+
+      cleanupRecorderResources();
+      updateLocalRecState('ready', { error: '' });
+    };
 
     const attachLocalPreview = async (localVideoStream) => {
       if (!localVideoRef.current || !isMounted) return;
@@ -411,6 +755,14 @@ const TeamsLobby = ({
       if (!isMounted) return;
       const call = callRef.current;
 
+      const recPayload = {
+        localRecState: localRecStateRef.current,
+        localRecSeconds: localRecSecondsRef.current,
+        localRecMode: localRecModeRef.current,
+        localRecResult: localRecResultRef.current,
+        localRecError: localRecErrorRef.current,
+      };
+
       if (!call) {
         window.api?.broadcastRoster?.({
           status: errorOverride ? 'Connection Failed' : 'Initializing bridge...',
@@ -427,6 +779,7 @@ const TeamsLobby = ({
           micLevel: 0,
           activeAudioInfo: activeAudioInfoRef.current,
           showIdleWarning: false,
+          ...recPayload,
         });
         return;
       }
@@ -443,13 +796,12 @@ const TeamsLobby = ({
               currentRaisedHands[getRawId(hand.identifier)] = true;
             }
           });
-        } catch (err) {
-          console.warn('RaiseHand read warning:', err);
-        }
+        } catch {}
       }
 
       const currentSpeaking = {};
       participants.forEach((p) => {
+        if (p?.displayName) seenRemoteAttendeesRef.current.add(p.displayName);
         if (p?.isSpeaking) {
           currentSpeaking[getRawId(p.identifier)] = true;
         }
@@ -492,7 +844,7 @@ const TeamsLobby = ({
         aloneSinceRef.current = null;
       }
 
-      const recordingActive = Boolean(recordingFeature?.isRecordingActive);
+      const cloudRecActive = Boolean(recordingFeature?.isRecordingActive);
       const statusLabel =
         call.state === 'Connected'
           ? 'Active Meeting'
@@ -500,7 +852,7 @@ const TeamsLobby = ({
           ? 'Waiting in Teams Lobby...'
           : `System Status: ${call.state}`;
 
-      setIsRecording(recordingActive);
+      setIsTeamsCloudRecording(cloudRecActive);
       setLobbyUsers(lobbyMapped);
       setActiveUsers(activeParticipants);
       setRaisedHandsMap(currentRaisedHands);
@@ -512,7 +864,7 @@ const TeamsLobby = ({
         callError: errorOverride,
         lobbyUsers: lobbyMapped,
         activeUsers: activeMapped,
-        isRecording: recordingActive,
+        isRecording: cloudRecActive,
         isLocalMicMuted: Boolean(call.isMuted),
         isLocalVideoOn: localStreams.length > 0,
         raisedHandsMap: currentRaisedHands,
@@ -524,34 +876,52 @@ const TeamsLobby = ({
         availableDevices: availableDevicesRef.current,
         showIdleWarning: idleWarn,
         newReaction: newReactionObj,
+        ...recPayload,
       });
     };
 
     const trackParticipant = (participant) => {
       if (!participant) return;
+      if (participant.displayName) {
+        seenRemoteAttendeesRef.current.add(participant.displayName);
+      }
+
       const onChange = () => broadcastState();
+      const onSpeakChange = () => {
+        if (participant.isSpeaking && localRecStateRef.current === 'recording') {
+          const speakerName = participant.displayName || 'Remote Member';
+          const sec = localRecSecondsRef.current;
+          const prev = lastSpeakerStampRef.current;
+          if (prev.speaker !== speakerName || sec - prev.sec >= 5) {
+            speakerLogRef.current.push({ elapsedSec: sec, speaker: speakerName });
+            lastSpeakerStampRef.current = { speaker: speakerName, sec };
+          }
+        }
+        broadcastState();
+      };
+
       participant._ewcOnChange = onChange;
+      participant._ewcOnSpeakChange = onSpeakChange;
       try {
         participant.on('videoStreamsUpdated', onChange);
         participant.on('stateChanged', onChange);
         participant.on('isMutedChanged', onChange);
-        participant.on('isSpeakingChanged', onChange);
-      } catch (err) {
-        console.warn('Participant listener attach failed:', err);
-      }
+        participant.on('isSpeakingChanged', onSpeakChange);
+      } catch {}
     };
 
     const untrackParticipant = (participant) => {
-      if (!participant || !participant._ewcOnChange) return;
-      const onChange = participant._ewcOnChange;
+      if (!participant) return;
       try {
-        participant.off('videoStreamsUpdated', onChange);
-        participant.off('stateChanged', onChange);
-        participant.off('isMutedChanged', onChange);
-        participant.off('isSpeakingChanged', onChange);
-      } catch (err) {
-        console.warn('Participant listener detach failed:', err);
-      }
+        if (participant._ewcOnChange) {
+          participant.off('videoStreamsUpdated', participant._ewcOnChange);
+          participant.off('stateChanged', participant._ewcOnChange);
+          participant.off('isMutedChanged', participant._ewcOnChange);
+        }
+        if (participant._ewcOnSpeakChange) {
+          participant.off('isSpeakingChanged', participant._ewcOnSpeakChange);
+        }
+      } catch {}
     };
 
     const initCall = async () => {
@@ -580,7 +950,6 @@ const TeamsLobby = ({
           return;
         }
 
-        // --- HARDWARE-AGNOSTIC SELECTION (Saved Admin Pref -> Conference Auto-Detect -> Safe Fallback) ---
         const deviceManager = await callClient.getDeviceManager();
         await deviceManager.askDevicePermission({ audio: true, video: true });
 
@@ -636,24 +1005,17 @@ const TeamsLobby = ({
           attachLocalPreview(initialLocalVideoStream);
         }
 
-        // --- RECORDING FEATURE ---
         try {
           recordingFeature = call.feature(Features.Recording);
           recordingFeature.on('isRecordingActiveChanged', () => broadcastState());
-        } catch (err) {
-          console.warn('Recording feature unavailable:', err);
-        }
+        } catch {}
 
-        // --- RAISE HAND FEATURE ---
         try {
           raiseHandFeature = call.feature(Features.RaiseHand);
           raiseHandFeature.on('raisedHandEvent', () => broadcastState());
           raiseHandFeature.on('loweredHandEvent', () => broadcastState());
-        } catch (err) {
-          console.warn('RaiseHand feature unavailable:', err);
-        }
+        } catch {}
 
-        // --- REACTIONS FEATURE ---
         try {
           reactionFeature = call.feature(Features.Reaction);
           reactionFeature.on('reaction', (event) => {
@@ -670,11 +1032,8 @@ const TeamsLobby = ({
               setActiveReactions((prev) => prev.filter((r) => r.id !== reactionNode.id));
             }, 4000);
           });
-        } catch (err) {
-          console.warn('Reaction feature unavailable:', err);
-        }
+        } catch {}
 
-        // --- LIVE CAPTIONS FEATURE ---
         try {
           captionsFeature = call.feature(Features.Captions);
           const captionsHandler = captionsFeature?.captions;
@@ -696,11 +1055,8 @@ const TeamsLobby = ({
               });
             });
           }
-        } catch (err) {
-          console.warn('Captions feature unavailable:', err);
-        }
+        } catch {}
 
-        // --- REAL-TIME TRANSMITTED MIC LEVEL VIA ACS MEDIA STATS ---
         try {
           const mediaStatsFeature = call.feature(Features.MediaStats);
           mediaStatsCollector = mediaStatsFeature.createCollector({
@@ -718,14 +1074,76 @@ const TeamsLobby = ({
               setMicLevel(micLevelRef.current);
             }
           });
-        } catch (err) {
-          console.warn('MediaStats mic level monitor unavailable:', err);
-        }
+        } catch {}
 
         // --- REMOTE ACTIONS FROM TOUCHSCREEN ---
         if (window.api?.onCallActionTriggered) {
           unsubCallActions = window.api.onCallActionTriggered(async ({ action, data }) => {
             const currentCall = callRef.current;
+
+            if (action === 'start-recording') {
+              await startLocalRecording();
+              broadcastState();
+              return;
+            }
+            if (action === 'pause-recording') {
+              pauseLocalRecording();
+              broadcastState();
+              return;
+            }
+            if (action === 'resume-recording') {
+              resumeLocalRecording();
+              broadcastState();
+              return;
+            }
+            if (action === 'stop-recording') {
+              await stopLocalRecording();
+              broadcastState();
+              return;
+            }
+            if (action === 'discard-recording') {
+              if (localRecIdRef.current) {
+                await window.api.recordingDiscard(localRecIdRef.current);
+                localRecIdRef.current = '';
+              }
+              updateLocalRecState('idle', { seconds: 0, mode: '', result: null, error: '' });
+              broadcastState();
+              return;
+            }
+            if (action === 'generate-ai-minutes') {
+              if (!localRecIdRef.current) return;
+              updateLocalRecState('generating', { error: '', result: null });
+              broadcastState();
+              try {
+                const extraNames = Array.isArray(data?.checkedInNames) ? data.checkedInNames : [];
+                const mergedAttendees = Array.from(
+                  new Set([...Array.from(seenRemoteAttendeesRef.current), ...extraNames])
+                );
+                const res = await window.api.recordingGenerateMinutes({
+                  recordingId: localRecIdRef.current,
+                  committeeName: committeeName || 'Committee',
+                  meetingId: data?.meetingId || '',
+                  speakerLog: speakerLogRef.current,
+                  remoteAttendees: mergedAttendees,
+                });
+                localRecIdRef.current = '';
+                updateLocalRecState('done', { result: res, error: '' });
+              } catch (genErr) {
+                const msg = String(genErr?.message || 'AI minutes generation failed.').replace(
+                  /^Error invoking remote method '[^']+':\s*(Error:\s*)?/i,
+                  ''
+                );
+                updateLocalRecState('error', { error: msg });
+              }
+              broadcastState();
+              return;
+            }
+            if (action === 'dismiss-ai-modal') {
+              updateLocalRecState('idle', { seconds: 0, mode: '', result: null, error: '' });
+              broadcastState();
+              return;
+            }
+
             if (!currentCall) return;
 
             try {
@@ -820,6 +1238,9 @@ const TeamsLobby = ({
                 const isVideoOn = streams.length > 0;
 
                 if (!isMuted || isVideoOn) {
+                  if (localRecStateRef.current === 'recording') {
+                    pauseLocalRecording();
+                  }
                   if (!isMuted) await currentCall.mute();
                   if (isVideoOn) {
                     await currentCall.stopVideo(streams[0]);
@@ -848,7 +1269,6 @@ const TeamsLobby = ({
           });
         }
 
-        // --- CALL LIFECYCLE EVENTS ---
         call.on('stateChanged', () => {
           if (call.state === 'Connected') {
             call.remoteParticipants.forEach(trackParticipant);
@@ -915,6 +1335,12 @@ const TeamsLobby = ({
       intentionalHangup = true;
       unsubCallActions?.();
       if (rosterInterval) clearInterval(rosterInterval);
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        try {
+          mediaRecorderRef.current.stop();
+        } catch {}
+      }
+      cleanupRecorderResources();
       try {
         mediaStatsCollector?.dispose();
       } catch {}
@@ -939,7 +1365,7 @@ const TeamsLobby = ({
         } catch {}
       }
     };
-  }, [meetingUrl, meetingId, passcode, screenRole, retryNonce]);
+  }, [meetingUrl, meetingId, passcode, committeeName, screenRole, retryNonce]);
 
   const getDynamicGridClass = (count) => {
     if (count <= 1) return 'grid-cols-1 max-w-6xl h-[82vh] mx-auto';
@@ -952,6 +1378,21 @@ const TeamsLobby = ({
   const runAction = useCallback((action, targetId = null) => {
     window.api?.triggerCallAction?.(action, targetId);
   }, []);
+
+  const handleTriggerGenerateMinutes = () => {
+    const checkedInNames = [
+      ...committeeRoster
+        .filter((m) => attendanceMap[m.entraId] === 'P')
+        .map((m) => m.name),
+      ...offlineGuests
+        .filter((g) => attendanceMap[g.id] === 'P')
+        .map((g) => g.name),
+    ];
+    runAction('generate-ai-minutes', {
+      meetingId: linkedMeetingId,
+      checkedInNames,
+    });
+  };
 
   const handleNotifyCommitteeChat = async () => {
     if (!committeeName || isExternal || chatNotifyState === 'sending') return;
@@ -1002,10 +1443,23 @@ const TeamsLobby = ({
           ))}
         </div>
 
-        {/* RECORDING INDICATOR */}
-        {isRecording && (
+        {/* IN-CAMERA PAUSED BANNER */}
+        {localRecState === 'paused' && (
+          <div className="absolute top-4 left-1/2 -translate-x-1/2 bg-amber-500 border-2 border-amber-300 text-slate-950 font-black tracking-widest text-sm uppercase px-6 py-2.5 rounded-full flex items-center gap-3 z-50 shadow-2xl">
+            <Pause className="w-4 h-4 fill-slate-950" />
+            <span>RECORDING PAUSED — IN-CAMERA SESSION</span>
+          </div>
+        )}
+
+        {/* LIVE RECORDING INDICATOR */}
+        {(localRecState === 'recording' || isTeamsCloudRecording) && (
           <div className="absolute top-4 right-6 bg-red-600 border border-red-400 text-white font-bold tracking-widest text-xs uppercase px-4 py-2 rounded-full flex items-center gap-2 z-50 animate-pulse shadow-lg">
-            <Radio className="w-4 h-4" /> Live Recording
+            <Radio className="w-4 h-4" />
+            <span>
+              {localRecState === 'recording'
+                ? `REC • ${formatDuration(localRecSeconds)}`
+                : 'Live Recording'}
+            </span>
           </div>
         )}
 
@@ -1126,7 +1580,6 @@ const TeamsLobby = ({
           </div>
         )}
 
-        {/* LIVE CAPTIONS */}
         {isCaptionsOn && captionLines.length > 0 && (
           <div className="absolute bottom-6 left-1/2 -translate-x-1/2 max-w-4xl w-[80%] bg-black/85 backdrop-blur-md border border-white/15 rounded-2xl px-6 py-4 z-50 shadow-2xl space-y-1">
             {captionLines.map((line, i) => (
@@ -1138,7 +1591,6 @@ const TeamsLobby = ({
           </div>
         )}
 
-        {/* SELF-VIEW PIP */}
         <div
           className={`absolute bottom-6 right-6 w-72 h-44 bg-slate-900 border-2 border-white/20 rounded-2xl shadow-2xl z-40 overflow-hidden transition-all duration-300 ${
             isPipVisible ? 'opacity-100 scale-100' : 'opacity-0 scale-95 pointer-events-none'
@@ -1153,11 +1605,14 @@ const TeamsLobby = ({
   // =========================================================================
   // RENDER PHASE B2: TOUCHSCREEN CONSOLE
   // =========================================================================
+  const showAiMinutesModal = ['ready', 'generating', 'done', 'error'].includes(localRecState);
+  const presentCount = Object.values(attendanceMap).filter((v) => v === 'P').length;
+
   return (
-    <div className="w-full h-full flex flex-col p-8 bg-slate-100 font-sans select-none box-border relative overflow-hidden">
+    <div className="w-full h-full flex flex-col p-7 bg-slate-100 font-sans select-none box-border relative overflow-hidden">
       {/* TOP BAR */}
-      <div className="w-full bg-white rounded-2xl border border-slate-200 p-5 mb-5 flex justify-between items-center shadow-sm shrink-0 gap-4">
-        <div className="flex items-center gap-6 min-w-0">
+      <div className="w-full bg-white rounded-2xl border border-slate-200 p-4 mb-4 flex justify-between items-center shadow-sm shrink-0 gap-3 flex-wrap">
+        <div className="flex items-center gap-4 min-w-0">
           <div className="min-w-0">
             <h2 className="text-2xl font-black text-slate-800 tracking-tight leading-none truncate">
               {committeeName || 'Boardroom'}
@@ -1178,7 +1633,6 @@ const TeamsLobby = ({
                 </span>
               </div>
 
-              {/* LIVE TRANSMITTED VOICE LEVEL */}
               <div
                 className="flex items-center gap-2 bg-slate-100 px-3 py-1 rounded-full border border-slate-200"
                 title={`Active Mic: ${activeAudioInfo.micLabel}`}
@@ -1188,7 +1642,7 @@ const TeamsLobby = ({
                 ) : (
                   <Activity className="w-3.5 h-3.5 text-emerald-600" />
                 )}
-                <div className="w-20 h-2 bg-slate-200 rounded-full overflow-hidden">
+                <div className="w-16 h-2 bg-slate-200 rounded-full overflow-hidden">
                   <div
                     className={`h-full transition-all duration-150 ${
                       isLocalMicMuted
@@ -1205,13 +1659,13 @@ const TeamsLobby = ({
           </div>
 
           {(meetingId || passcode) && <div className="h-8 w-[2px] bg-slate-200 shrink-0" />}
-          <div className="flex items-center gap-6 shrink-0">
+          <div className="flex items-center gap-4 shrink-0">
             {meetingId && (
               <div>
                 <p className="text-[9px] uppercase font-black tracking-widest text-slate-400">
                   Meeting ID
                 </p>
-                <p className="text-lg font-mono font-black text-slate-700 tracking-wide mt-0.5">
+                <p className="text-base font-mono font-black text-slate-700 tracking-wide mt-0.5">
                   {meetingId}
                 </p>
               </div>
@@ -1221,19 +1675,81 @@ const TeamsLobby = ({
                 <p className="text-[9px] uppercase font-black tracking-widest text-slate-400">
                   Passcode
                 </p>
-                <p className="text-lg font-mono font-black text-slate-700 mt-0.5">{passcode}</p>
+                <p className="text-base font-mono font-black text-slate-700 mt-0.5">{passcode}</p>
               </div>
             )}
           </div>
         </div>
 
         {/* ACTION BUTTONS */}
-        <div className="flex items-center gap-2.5 shrink-0">
+        <div className="flex items-center gap-2 shrink-0 flex-wrap">
+          {!isExternal && committeeName && (
+            <button
+              onClick={() => setIsAttendanceOpen(true)}
+              className="flex items-center gap-2 h-12 px-4 rounded-xl font-black text-xs uppercase tracking-wider bg-teal-50 hover:bg-teal-100 border border-teal-200 text-teal-800 transition-all shadow-sm cursor-pointer active:scale-95"
+            >
+              <ClipboardList className="w-4 h-4" />
+              <span>Attendance ({presentCount})</span>
+            </button>
+          )}
+
+          {!isExternal && committeeName && (
+            <>
+              {localRecState === 'idle' && (
+                <button
+                  onClick={() => runAction('start-recording')}
+                  className="flex items-center gap-2 h-12 px-4 rounded-xl font-black text-xs uppercase tracking-wider bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 transition-all shadow-sm cursor-pointer active:scale-95"
+                >
+                  <Circle className="w-3.5 h-3.5 fill-rose-600 text-rose-600" />
+                  <span>Record</span>
+                </button>
+              )}
+
+              {localRecState === 'recording' && (
+                <>
+                  <button
+                    onClick={() => runAction('pause-recording')}
+                    className="flex items-center gap-1.5 h-12 px-3.5 rounded-xl font-black text-xs uppercase tracking-wider bg-amber-100 hover:bg-amber-200 border border-amber-300 text-amber-900 transition-all cursor-pointer active:scale-95"
+                  >
+                    <Pause className="w-4 h-4" />
+                    <span>In-Camera</span>
+                  </button>
+                  <button
+                    onClick={() => runAction('stop-recording')}
+                    className="flex items-center gap-2 h-12 px-4 rounded-xl font-black text-xs uppercase tracking-wider bg-red-600 hover:bg-red-700 text-white shadow-md transition-all cursor-pointer active:scale-95"
+                  >
+                    <Square className="w-3.5 h-3.5 fill-white" />
+                    <span className="font-mono">{formatDuration(localRecSeconds)}</span>
+                  </button>
+                </>
+              )}
+
+              {localRecState === 'paused' && (
+                <>
+                  <button
+                    onClick={() => runAction('resume-recording')}
+                    className="flex items-center gap-1.5 h-12 px-3.5 rounded-xl font-black text-xs uppercase tracking-wider bg-emerald-600 hover:bg-emerald-700 text-white shadow-md transition-all cursor-pointer active:scale-95"
+                  >
+                    <Play className="w-4 h-4 fill-white" />
+                    <span>Resume</span>
+                  </button>
+                  <button
+                    onClick={() => runAction('stop-recording')}
+                    className="flex items-center gap-2 h-12 px-4 rounded-xl font-black text-xs uppercase tracking-wider bg-slate-800 hover:bg-slate-700 text-white transition-all cursor-pointer active:scale-95"
+                  >
+                    <Square className="w-3.5 h-3.5 fill-white" />
+                    <span className="font-mono">{formatDuration(localRecSeconds)}</span>
+                  </button>
+                </>
+              )}
+            </>
+          )}
+
           {!isExternal && committeeName && (
             <button
               onClick={handleNotifyCommitteeChat}
               disabled={chatNotifyState !== 'idle'}
-              className={`flex items-center gap-2 h-12 px-4 rounded-xl font-black text-xs uppercase tracking-wider transition-all shadow-sm cursor-pointer active:scale-95 border ${
+              className={`flex items-center gap-2 h-12 px-3.5 rounded-xl font-black text-xs uppercase tracking-wider transition-all shadow-sm cursor-pointer active:scale-95 border ${
                 chatNotifyState === 'sent'
                   ? 'bg-emerald-600 border-emerald-700 text-white'
                   : 'bg-indigo-50 border-indigo-200 text-indigo-800 hover:bg-indigo-100'
@@ -1241,12 +1757,12 @@ const TeamsLobby = ({
             >
               {chatNotifyState === 'sent' ? (
                 <>
-                  <Check className="w-4 h-4" /> Chat Notified
+                  <Check className="w-4 h-4" /> Notified
                 </>
               ) : (
                 <>
                   <MessageSquare className="w-4 h-4" />{' '}
-                  {chatNotifyState === 'sending' ? 'Posting...' : 'Notify Chat'}
+                  {chatNotifyState === 'sending' ? '...' : 'Notify Chat'}
                 </>
               )}
             </button>
@@ -1254,32 +1770,60 @@ const TeamsLobby = ({
 
           <button
             onClick={() => runAction('toggle-mic')}
-            className={`flex items-center gap-2 h-12 px-4 rounded-xl font-black text-xs uppercase tracking-wider transition-all shadow-sm cursor-pointer active:scale-95 border ${
+            className={`flex items-center gap-2 h-12 px-3.5 rounded-xl font-black text-xs uppercase tracking-wider transition-all shadow-sm cursor-pointer active:scale-95 border ${
               isLocalMicMuted
                 ? 'bg-red-600 border-red-700 text-white'
                 : 'bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100'
             }`}
           >
             {isLocalMicMuted ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
-            <span>{isLocalMicMuted ? 'Muted' : 'Mic Live'}</span>
+            <span>{isLocalMicMuted ? 'Muted' : 'Mic'}</span>
           </button>
 
           <button
             onClick={() => setIsDrawerOpen(true)}
-            className="flex items-center gap-2.5 h-12 px-5 bg-slate-900 border border-slate-950 text-ewc-mint hover:bg-slate-800 rounded-xl font-black text-sm tracking-wide transition-all shadow-md cursor-pointer active:scale-95"
+            className="flex items-center gap-2 h-12 px-4 bg-slate-900 border border-slate-950 text-ewc-mint hover:bg-slate-800 rounded-xl font-black text-xs uppercase tracking-wide transition-all shadow-md cursor-pointer active:scale-95"
           >
             <Sliders className="w-4 h-4 text-ewc-mint" />
-            <span>CONTROLS</span>
+            <span>Controls</span>
             {hasActiveOverrides && (
-              <span className="w-2.5 h-2.5 bg-red-500 rounded-full animate-pulse shadow-[0_0_8px_rgba(239,68,68,0.7)] ml-0.5 shrink-0" />
+              <span className="w-2.5 h-2.5 bg-red-500 rounded-full animate-pulse ml-0.5 shrink-0" />
             )}
           </button>
         </div>
       </div>
 
-      {/* ERROR BANNER */}
+      {/* IN-CAMERA PAUSED STRIP */}
+      {localRecState === 'paused' && (
+        <div className="mb-4 bg-amber-100 border-2 border-amber-400 text-amber-950 rounded-2xl px-5 py-3 flex items-center justify-between gap-4 shrink-0">
+          <div className="flex items-center gap-3 font-black text-sm uppercase tracking-wider">
+            <Pause className="w-5 h-5 text-amber-700 shrink-0" />
+            <span>Recording Paused for In-Camera Session — Confidential audio is NOT being captured</span>
+          </div>
+          <button
+            onClick={() => runAction('resume-recording')}
+            className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold text-xs uppercase tracking-wider cursor-pointer shrink-0"
+          >
+            Resume Recording
+          </button>
+        </div>
+      )}
+
+      {/* RECORDING ACTIVE STRIP */}
+      {localRecState === 'recording' && (
+        <div className="mb-4 bg-rose-50 border border-rose-200 text-rose-900 rounded-2xl px-5 py-2.5 flex items-center justify-between gap-4 shrink-0 text-xs font-bold">
+          <span className="flex items-center gap-2">
+            <span className="w-2.5 h-2.5 rounded-full bg-red-600 animate-pulse" />
+            Recording Active ({localRecMode || 'Audio'}) • Tip: Do a quick verbal roll call &amp; tap Attendance so AI matches every voice cleanly.
+          </span>
+          <span className="font-mono text-rose-700 font-black">
+            {formatDuration(localRecSeconds)}
+          </span>
+        </div>
+      )}
+
       {callError && (
-        <div className="mb-5 bg-rose-50 border-2 border-rose-200 text-rose-900 rounded-2xl p-4 flex items-center justify-between gap-4 shrink-0">
+        <div className="mb-4 bg-rose-50 border-2 border-rose-200 text-rose-900 rounded-2xl p-4 flex items-center justify-between gap-4 shrink-0">
           <div className="flex items-center gap-3 font-bold">
             <AlertTriangle className="w-6 h-6 text-rose-600 shrink-0" />
             <span>{callError}</span>
@@ -1293,9 +1837,8 @@ const TeamsLobby = ({
         </div>
       )}
 
-      {/* IDLE ALONE SAFEGUARD */}
       {showIdleWarning && (
-        <div className="mb-5 bg-amber-50 border-2 border-amber-300 text-amber-950 rounded-2xl p-4 flex items-center justify-between gap-4 shrink-0">
+        <div className="mb-4 bg-amber-50 border-2 border-amber-300 text-amber-950 rounded-2xl p-4 flex items-center justify-between gap-4 shrink-0">
           <div className="flex items-center gap-3 font-bold">
             <AlertTriangle className="w-6 h-6 text-amber-600 shrink-0" />
             <span>No remote participants have joined for 30 minutes. Keep the room open?</span>
@@ -1310,8 +1853,7 @@ const TeamsLobby = ({
       )}
 
       {/* LOBBY & ACTIVE PARTICIPANTS */}
-      <div className="flex-1 grid grid-cols-2 gap-8 min-h-0 w-full">
-        {/* SECURITY LOBBY */}
+      <div className="flex-1 grid grid-cols-2 gap-7 min-h-0 w-full">
         <div className="bg-white rounded-3xl shadow-sm border border-slate-200 flex flex-col overflow-hidden">
           <div className="p-6 border-b border-slate-100 bg-slate-50 flex items-center justify-between gap-4 shrink-0">
             <div className="flex items-center gap-4">
@@ -1356,7 +1898,6 @@ const TeamsLobby = ({
           </div>
         </div>
 
-        {/* ACTIVE PARTICIPANTS */}
         <div className="bg-white rounded-3xl shadow-sm border border-slate-200 flex flex-col overflow-hidden">
           <div className="p-6 border-b border-slate-100 bg-slate-50 flex justify-between items-center shrink-0">
             <div className="flex items-center gap-4">
@@ -1483,6 +2024,310 @@ const TeamsLobby = ({
         </div>
       </div>
 
+      {/* SLIDE-OUT ROLL CALL & ATTENDANCE DRAWER */}
+      {isAttendanceOpen && (
+        <div className="absolute inset-0 bg-black/45 backdrop-blur-sm z-[210] animate-in fade-in duration-200 flex justify-end">
+          <div className="absolute inset-0" onClick={() => setIsAttendanceOpen(false)} />
+          <div className="w-[560px] h-full bg-white border-l border-slate-200 shadow-2xl p-7 flex flex-col justify-between relative z-10 overflow-hidden">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-4 mb-4 shrink-0">
+              <div className="flex items-center gap-3">
+                <div className="p-2.5 bg-teal-50 text-teal-700 rounded-xl border border-teal-200">
+                  <ClipboardList className="w-6 h-6" />
+                </div>
+                <div>
+                  <h3 className="text-2xl font-black text-slate-900">Roll Call &amp; Attendance</h3>
+                  <p className="text-xs text-slate-500 font-semibold">
+                    {committeeName} • {presentCount} Present (remote Teams callers auto-checked)
+                  </p>
+                </div>
+              </div>
+              <button
+                onClick={() => setIsAttendanceOpen(false)}
+                className="w-11 h-11 bg-slate-100 hover:bg-slate-200 text-slate-600 rounded-xl flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-6 h-6" />
+              </button>
+            </div>
+
+            {attendanceError && (
+              <div className="mb-3 bg-rose-50 border border-rose-200 text-rose-800 rounded-xl px-4 py-2.5 text-xs font-bold shrink-0">
+                {attendanceError}
+              </div>
+            )}
+
+            {attendanceSavedBanner && (
+              <div className="mb-3 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl px-4 py-2.5 text-xs font-bold flex items-center gap-2 shrink-0">
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>{attendanceSavedBanner}</span>
+              </div>
+            )}
+
+            <div className="flex-1 overflow-y-auto space-y-3 pr-1">
+              {loadingRoster ? (
+                <div className="py-16 flex flex-col items-center justify-center gap-3 text-slate-400">
+                  <RefreshCw className="w-8 h-8 animate-spin text-ewc-blue" />
+                  <p className="font-bold text-sm">Loading committee roster from SharePoint...</p>
+                </div>
+              ) : committeeRoster.length === 0 ? (
+                <div className="py-12 text-center text-slate-400 space-y-2">
+                  <Users className="w-12 h-12 mx-auto text-slate-300" />
+                  <p className="font-bold">No roster members found for {committeeName}.</p>
+                </div>
+              ) : (
+                committeeRoster.map((member) => {
+                  const val = attendanceMap[member.entraId] || 'A';
+                  const isInTeams = activeUsers.some((u) => namesMatch(u.displayName, member.name));
+                  return (
+                    <div
+                      key={member.entraId}
+                      className={`p-4 rounded-2xl border flex items-center justify-between gap-3 ${
+                        val === 'P'
+                          ? 'bg-emerald-50/50 border-emerald-200'
+                          : val === 'R'
+                          ? 'bg-amber-50/50 border-amber-200'
+                          : 'bg-white border-slate-200'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <p className="font-black text-slate-800 text-base truncate">
+                            {member.name}
+                          </p>
+                          {isInTeams && (
+                            <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full bg-blue-100 text-blue-700">
+                              In Teams
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-slate-500">
+                          {member.role} {member.unit ? `• Unit ${member.unit}` : ''}
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {[
+                          { code: 'P', label: 'Present', activeCls: 'bg-emerald-600 text-white border-emerald-700' },
+                          { code: 'R', label: 'Regrets', activeCls: 'bg-amber-500 text-white border-amber-600' },
+                          { code: 'A', label: 'Absent', activeCls: 'bg-slate-700 text-white border-slate-800' },
+                        ].map((opt) => (
+                          <button
+                            key={opt.code}
+                            onClick={() =>
+                              setAttendanceMap((prev) => ({
+                                ...prev,
+                                [member.entraId]: opt.code,
+                              }))
+                            }
+                            className={`h-11 px-3.5 rounded-xl font-black text-xs uppercase tracking-wider border transition cursor-pointer active:scale-95 ${
+                              val === opt.code
+                                ? opt.activeCls
+                                : 'bg-white text-slate-500 border-slate-200 hover:bg-slate-50'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+
+              {/* IN-ROOM GUESTS SECTION */}
+              <div className="pt-4 border-t border-slate-200 space-y-3">
+                <p className="text-xs font-black uppercase tracking-wider text-slate-500">
+                  In-Room Guests / Non-Roster Attendees
+                </p>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={newGuestName}
+                    onChange={(e) => setNewGuestName(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') handleAddOfflineGuest();
+                    }}
+                    placeholder="Guest full name (e.g., Unit 12 resident)"
+                    className="flex-1 p-3 border-2 border-slate-200 rounded-xl text-sm outline-none focus:border-ewc-blue"
+                  />
+                  <button
+                    onClick={handleAddOfflineGuest}
+                    disabled={!newGuestName.trim()}
+                    className="px-4 bg-ewc-blue hover:bg-ewc-dark text-white font-bold text-xs uppercase rounded-xl flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
+                  >
+                    <UserPlus className="w-4 h-4" /> Add
+                  </button>
+                </div>
+
+                {offlineGuests.length > 0 && (
+                  <div className="space-y-2">
+                    {offlineGuests.map((g) => (
+                      <div
+                        key={g.id}
+                        className="flex items-center justify-between bg-slate-50 border border-slate-200 px-4 py-2.5 rounded-xl"
+                      >
+                        <span className="font-bold text-slate-700 text-sm">
+                          {g.name} <span className="text-xs text-emerald-700">(Present)</span>
+                        </span>
+                        <button
+                          onClick={() => handleRemoveOfflineGuest(g.id)}
+                          className="text-slate-400 hover:text-rose-600 p-1 cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="pt-4 mt-4 border-t border-slate-200 flex gap-3 shrink-0">
+              <button
+                onClick={loadCommitteeRosterForRollCall}
+                className="h-14 px-5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-sm rounded-xl flex items-center gap-2 cursor-pointer"
+              >
+                <RefreshCw className={`w-4 h-4 ${loadingRoster ? 'animate-spin' : ''}`} />
+                Reload
+              </button>
+              <button
+                onClick={handleSaveAttendance}
+                disabled={savingAttendance}
+                className="flex-1 h-14 bg-ewc-blue hover:bg-ewc-dark text-white font-black text-base rounded-xl shadow-md flex items-center justify-center gap-2 cursor-pointer active:scale-95 transition disabled:opacity-50"
+              >
+                <Save className="w-5 h-5" />
+                {savingAttendance ? 'Saving to SharePoint...' : 'Save Attendance to Meeting'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* POST-RECORDING AI MINUTES MODAL */}
+      {showAiMinutesModal && (
+        <div className="absolute inset-0 bg-black/55 backdrop-blur-sm z-[220] flex items-center justify-center p-6">
+          <div className="w-full max-w-xl bg-white rounded-3xl border border-slate-200 p-8 shadow-2xl space-y-6">
+            {localRecState === 'ready' && (
+              <>
+                <div className="flex items-center gap-4">
+                  <div className="p-4 bg-ewc-mint/30 rounded-2xl text-ewc-blue">
+                    <Sparkles className="w-8 h-8" />
+                  </div>
+                  <div>
+                    <h3 className="text-2xl font-black text-slate-900">Recording Complete</h3>
+                    <p className="text-sm text-slate-500 font-medium mt-0.5">
+                      Duration: <strong className="font-mono">{formatDuration(localRecSeconds)}</strong> •{' '}
+                      {committeeName}
+                    </p>
+                  </div>
+                </div>
+                <p className="text-slate-600 text-base leading-relaxed">
+                  Send this recording to <strong>Gemini AI</strong> to draft structured meeting
+                  minutes (with motions, action items, and attendance) directly into{' '}
+                  <strong>EWC Toolbox → Meetings &amp; Minutes</strong>? The audio file is deleted
+                  immediately after the draft is created.
+                </p>
+                <div className="flex gap-3 pt-2">
+                  <button
+                    onClick={() => runAction('discard-recording')}
+                    className="flex-1 h-16 rounded-2xl border-2 border-slate-200 bg-slate-50 hover:bg-rose-50 hover:border-rose-200 hover:text-rose-700 text-slate-600 font-bold text-base flex items-center justify-center gap-2 cursor-pointer transition"
+                  >
+                    <Trash2 className="w-5 h-5" /> Discard Audio
+                  </button>
+                  <button
+                    onClick={handleTriggerGenerateMinutes}
+                    className="flex-[1.6] h-16 rounded-2xl bg-ewc-blue hover:bg-ewc-dark text-white font-black text-lg shadow-lg flex items-center justify-center gap-2.5 cursor-pointer active:scale-95 transition"
+                  >
+                    <Sparkles className="w-5 h-5" /> Generate AI Draft Minutes
+                  </button>
+                </div>
+              </>
+            )}
+
+            {localRecState === 'generating' && (
+              <div className="py-8 flex flex-col items-center text-center space-y-5">
+                <div className="animate-spin rounded-full h-16 w-16 border-b-4 border-ewc-blue" />
+                <h3 className="text-2xl font-black text-slate-900">
+                  Drafting Meeting Minutes with Gemini AI...
+                </h3>
+                <p className="text-slate-500 text-base max-w-md">
+                  Uploading audio, mapping discussions to your agenda, extracting motions &amp;
+                  action items, and saving to SharePoint. This usually takes 20–60 seconds.
+                </p>
+              </div>
+            )}
+
+            {localRecState === 'done' && (
+              <>
+                <div className="flex items-center gap-4">
+                  <div className="p-4 bg-emerald-100 rounded-2xl text-emerald-700">
+                    <CheckCircle2 className="w-8 h-8" />
+                  </div>
+                  <div>
+                    <h3 className="text-2xl font-black text-slate-900">AI Draft Minutes Ready!</h3>
+                    <p className="text-sm text-slate-500 font-medium mt-0.5">
+                      Saved as <strong>{localRecResult?.meetingCode} — {localRecResult?.title}</strong>{' '}
+                      (Minutes Draft)
+                    </p>
+                  </div>
+                </div>
+                {localRecResult?.summary && (
+                  <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 text-sm text-slate-700 leading-relaxed">
+                    <p className="text-[10px] font-black uppercase tracking-wider text-slate-400 mb-1">
+                      AI Summary ({localRecResult?.modelUsed || 'Gemini'})
+                    </p>
+                    {localRecResult.summary}
+                  </div>
+                )}
+                <p className="text-xs text-slate-500">
+                  The Secretary can now review, edit, and seal these draft minutes inside{' '}
+                  <strong>EWC Toolbox → Meetings &amp; Minutes</strong>. The temporary audio file has
+                  been deleted.
+                </p>
+                <button
+                  onClick={() => runAction('dismiss-ai-modal')}
+                  className="w-full h-14 rounded-2xl bg-ewc-blue hover:bg-ewc-dark text-white font-black text-base cursor-pointer shadow-md"
+                >
+                  Done
+                </button>
+              </>
+            )}
+
+            {localRecState === 'error' && (
+              <>
+                <div className="flex items-center gap-4">
+                  <div className="p-4 bg-rose-100 rounded-2xl text-rose-600">
+                    <AlertTriangle className="w-8 h-8" />
+                  </div>
+                  <div>
+                    <h3 className="text-2xl font-black text-slate-900">Could Not Generate Minutes</h3>
+                    <p className="text-sm text-slate-500">
+                      Your recording is still safely saved locally on the kiosk PC.
+                    </p>
+                  </div>
+                </div>
+                <p className="text-xs font-mono bg-rose-50 border border-rose-200 text-rose-800 p-4 rounded-xl break-all">
+                  {localRecError}
+                </p>
+                <div className="flex gap-3">
+                  <button
+                    onClick={() => runAction('discard-recording')}
+                    className="flex-1 h-14 rounded-2xl border-2 border-slate-200 bg-slate-50 text-slate-600 font-bold text-sm cursor-pointer"
+                  >
+                    Discard Audio
+                  </button>
+                  <button
+                    onClick={handleTriggerGenerateMinutes}
+                    className="flex-1 h-14 rounded-2xl bg-ewc-blue hover:bg-ewc-dark text-white font-black text-sm flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <RefreshCw className="w-4 h-4" /> Retry Upload
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* SLIDE-OUT ROOM CONTROLS DRAWER */}
       {isDrawerOpen && (
         <div className="absolute inset-0 bg-black/40 backdrop-blur-sm z-[200] animate-in fade-in duration-200 flex justify-end">
@@ -1503,7 +2348,6 @@ const TeamsLobby = ({
               </div>
 
               <div className="space-y-4">
-                {/* AUDIO MIC + DEVICE PICKER (SAVES AS DEFAULT) */}
                 <div className="space-y-2">
                   <p className="text-[10px] uppercase font-black text-slate-400 tracking-widest pl-1">
                     Audio Source Control
@@ -1605,7 +2449,6 @@ const TeamsLobby = ({
                   </div>
                 </div>
 
-                {/* CAMERA */}
                 <div className="space-y-1.5">
                   <p className="text-[10px] uppercase font-black text-slate-400 tracking-widest pl-1">
                     Hardware Lens Capture
@@ -1623,7 +2466,6 @@ const TeamsLobby = ({
                   </button>
                 </div>
 
-                {/* DISPLAY & CAPTIONS */}
                 <div className="space-y-2">
                   <p className="text-[10px] uppercase font-black text-slate-400 tracking-widest pl-1">
                     Wall TV Display &amp; Accessibility
@@ -1661,7 +2503,6 @@ const TeamsLobby = ({
                   </button>
                 </div>
 
-                {/* PRIVACY LOCKDOWN */}
                 <div className="space-y-1.5 pt-3 border-t border-slate-800">
                   <p className="text-[10px] uppercase font-black text-slate-400 tracking-widest pl-1">
                     Executive Session Override

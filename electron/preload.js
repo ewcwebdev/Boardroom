@@ -23,6 +23,18 @@ contextBridge.exposeInMainWorld('api', {
   getTeamsToken: () => ipcRenderer.invoke('get-teams-token'),
   kioskNotifyChat: (payload) => ipcRenderer.invoke('kiosk-notify-chat', payload),
   kioskSendHeartbeat: (payload) => ipcRenderer.invoke('kiosk-heartbeat', payload),
+  kioskGetRoster: (committeeName) =>
+    ipcRenderer.invoke('kiosk-get-roster', { committeeName }),
+  kioskSaveAttendance: (payload) => ipcRenderer.invoke('kiosk-save-attendance', payload),
+
+  // --- LOCAL CRASH-PROOF RECORDING & GEMINI AI MINUTES ---
+  recordingStart: (meta) => ipcRenderer.invoke('recording-start', meta),
+  recordingAppendChunk: (recordingId, arrayBuffer) =>
+    ipcRenderer.invoke('recording-chunk', { recordingId, chunk: arrayBuffer }),
+  recordingDiscard: (recordingId) =>
+    ipcRenderer.invoke('recording-discard', { recordingId }),
+  recordingGenerateMinutes: (payload) =>
+    ipcRenderer.invoke('recording-generate-minutes', payload),
 
   // --- ACTIONS: REACT TO ELECTRON ---
   startMeeting: (data) => ipcRenderer.send('start-meeting', data),

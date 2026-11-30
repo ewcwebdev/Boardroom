@@ -95,6 +95,7 @@ export default function App() {
   const logoTapRef = useRef({ count: 0, lastTap: 0 });
   const kioskConfigRef = useRef(kioskConfig);
   const diagnosticsRef = useRef(diagnostics);
+  const lastBackendSigRef = useRef('');
 
   useEffect(() => {
     kioskConfigRef.current = kioskConfig;
@@ -113,18 +114,54 @@ export default function App() {
     exit: { opacity: 0, y: -15, transition: { duration: 0.2, ease: 'easeIn' } },
   };
 
+  const loadBootstrap = useCallback(async () => {
+    try {
+      if (!window.api?.kioskBootstrap) {
+        throw new Error(
+          'Electron preload bridge not detected. Launch via "npm run electron:dev" (not a plain browser).'
+        );
+      }
+      setNetworkError('');
+      setNetworkErrorDetail('');
+      setNeedsSetup(false);
+      const data = await window.api.kioskBootstrap();
+      setCommittees(data.committees || []);
+      setTodaysMeetings(data.todaysMeetings || []);
+      setSignage(data.signage || { announcements: [], upcomingEvents: [] });
+      setIsLoading(false);
+    } catch (error) {
+      const msg = cleanIpcErrorMessage(error);
+      setNetworkErrorDetail(msg);
+      if (msg.includes('KIOSK_UNCONFIGURED') || msg.includes('X-Kiosk-Key')) {
+        setNeedsSetup(true);
+        setNetworkError('Boardroom Kiosk needs your Toolbox API Key to connect.');
+      } else {
+        setNetworkError('Waiting for boardroom network / Toolbox backend...');
+      }
+      setIsLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     window.api?.getKioskConfig?.().then((cfg) => {
       if (!cfg) return;
       setKioskConfig(cfg);
       setConfigApiUrlDraft(cfg.apiBaseUrl || '');
+      lastBackendSigRef.current = `${cfg.apiBaseUrl}|${cfg.hasKioskApiKey}`;
     });
+
     const unsubCfg = window.api?.onConfigUpdated?.((cfg) => {
       setKioskConfig(cfg);
       setConfigApiUrlDraft(cfg.apiBaseUrl || '');
+      // Immediately re-bootstrap BOTH Touchscreen and Wall TV when API URL or Key changes
+      const sig = `${cfg.apiBaseUrl}|${cfg.hasKioskApiKey}`;
+      if (cfg.hasKioskApiKey && sig !== lastBackendSigRef.current) {
+        lastBackendSigRef.current = sig;
+        loadBootstrap();
+      }
     });
     return () => unsubCfg?.();
-  }, []);
+  }, [loadBootstrap]);
 
   // --- WALL TV LIVE CLOCK ---
   useEffect(() => {
@@ -249,34 +286,6 @@ export default function App() {
         cameras: [],
       });
       return {};
-    }
-  }, []);
-
-  const loadBootstrap = useCallback(async () => {
-    try {
-      if (!window.api?.kioskBootstrap) {
-        throw new Error(
-          'Electron preload bridge not detected. Launch via "npm run electron:dev" (not a plain browser).'
-        );
-      }
-      setNetworkError('');
-      setNetworkErrorDetail('');
-      setNeedsSetup(false);
-      const data = await window.api.kioskBootstrap();
-      setCommittees(data.committees || []);
-      setTodaysMeetings(data.todaysMeetings || []);
-      setSignage(data.signage || { announcements: [], upcomingEvents: [] });
-      setIsLoading(false);
-    } catch (error) {
-      const msg = cleanIpcErrorMessage(error);
-      setNetworkErrorDetail(msg);
-      if (msg.includes('KIOSK_UNCONFIGURED') || msg.includes('X-Kiosk-Key')) {
-        setNeedsSetup(true);
-        setNetworkError('Boardroom Kiosk needs your Toolbox API Key to connect.');
-      } else {
-        setNetworkError('Waiting for boardroom network / Toolbox backend...');
-      }
-      setIsLoading(false);
     }
   }, []);
 

@@ -7,6 +7,7 @@ const {
   session,
   powerSaveBlocker,
   safeStorage,
+  desktopCapturer,
 } = require('electron');
 const path = require('path');
 const fs = require('fs');
@@ -19,6 +20,8 @@ const isPackaged = app.isPackaged;
 let mainWindow = null;
 let tvWindow = null;
 let powerBlockerId = null;
+
+const activeRecordings = new Map();
 
 const DEFAULT_CONFIG = {
   apiBaseUrl: isPackaged
@@ -37,6 +40,14 @@ const DEFAULT_CONFIG = {
 
 function getConfigPath() {
   return path.join(app.getPath('userData'), 'kiosk-config.json');
+}
+
+function getRecordingsDir() {
+  const dir = path.join(app.getPath('userData'), 'recordings');
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  return dir;
 }
 
 function loadRawConfig() {
@@ -133,6 +144,12 @@ function saveConfigPatch(patch = {}) {
   return pub;
 }
 
+function resolveApiBase(rawCfg) {
+  return rawCfg.apiBaseUrl
+    .replace(/\/+$/, '')
+    .replace(/^http:\/\/localhost(?=[:/]|$)/i, 'http://127.0.0.1');
+}
+
 async function callToolboxBackend(method, queryOrAction, bodyObj = null) {
   const rawCfg = loadRawConfig();
   const key = getDecryptedKioskKey(rawCfg);
@@ -145,10 +162,7 @@ async function callToolboxBackend(method, queryOrAction, bodyObj = null) {
     throw err;
   }
 
-  const base = rawCfg.apiBaseUrl
-    .replace(/\/+$/, '')
-    .replace(/^http:\/\/localhost(?=[:/]|$)/i, 'http://127.0.0.1');
-
+  const base = resolveApiBase(rawCfg);
   const url =
     method === 'GET'
       ? `${base}/boardroomKiosk?action=${encodeURIComponent(queryOrAction)}`
@@ -188,7 +202,95 @@ async function callToolboxBackend(method, queryOrAction, bodyObj = null) {
   return data;
 }
 
-// --- IPC HANDLERS ---
+// --- LOCAL CRASH-PROOF RECORDING & GEMINI AI MINUTES UPLOAD ---
+ipcMain.handle('recording-start', (_event, { committeeName }) => {
+  const recId = `rec_${Date.now()}`;
+  const safeName = String(committeeName || 'meeting')
+    .replace(/[^a-z0-9]+/gi, '_')
+    .toLowerCase();
+  const filePath = path.join(getRecordingsDir(), `${recId}_${safeName}.webm`);
+  fs.writeFileSync(filePath, Buffer.alloc(0));
+  activeRecordings.set(recId, { filePath, bytes: 0, committeeName: committeeName || '' });
+  return { recordingId: recId, filePath };
+});
+
+ipcMain.handle('recording-chunk', (_event, { recordingId, chunk }) => {
+  const rec = activeRecordings.get(recordingId);
+  if (!rec || !chunk) return { ok: false };
+  const buf = Buffer.from(chunk);
+  fs.appendFileSync(rec.filePath, buf);
+  rec.bytes += buf.length;
+  return { ok: true, bytes: rec.bytes };
+});
+
+ipcMain.handle('recording-discard', (_event, { recordingId }) => {
+  const rec = activeRecordings.get(recordingId);
+  if (rec) {
+    try {
+      if (fs.existsSync(rec.filePath)) fs.unlinkSync(rec.filePath);
+    } catch {}
+    activeRecordings.delete(recordingId);
+  }
+  return { discarded: true };
+});
+
+ipcMain.handle('recording-generate-minutes', async (_event, payload) => {
+  const { recordingId, committeeName, meetingId, speakerLog, remoteAttendees } = payload || {};
+  const rec = activeRecordings.get(recordingId);
+  if (!rec || !fs.existsSync(rec.filePath)) {
+    throw new Error('Recording file not found on disk.');
+  }
+
+  const rawCfg = loadRawConfig();
+  const key = getDecryptedKioskKey(rawCfg);
+  if (!key) {
+    throw new Error('Kiosk API Key is not configured.');
+  }
+
+  const audioBuffer = fs.readFileSync(rec.filePath);
+  if (audioBuffer.length < 1024) {
+    throw new Error('Recording is too short or empty to generate minutes.');
+  }
+
+  const formData = new FormData();
+  formData.append('committeeName', String(committeeName || rec.committeeName || 'Committee'));
+  if (meetingId) formData.append('meetingId', String(meetingId));
+  formData.append('speakerLog', JSON.stringify(Array.isArray(speakerLog) ? speakerLog : []));
+  formData.append(
+    'remoteAttendees',
+    JSON.stringify(Array.isArray(remoteAttendees) ? remoteAttendees : [])
+  );
+  const blob = new Blob([audioBuffer], { type: 'audio/webm' });
+  formData.append('file', blob, path.basename(rec.filePath));
+
+  const url = `${resolveApiBase(rawCfg)}/generateMinutes`;
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'X-Kiosk-Key': key,
+    },
+    body: formData,
+  });
+
+  const rawText = await res.text();
+  let data = {};
+  try {
+    data = rawText ? JSON.parse(rawText) : {};
+  } catch {}
+
+  if (!res.ok) {
+    throw new Error(data.error || rawText || `AI Minutes generation failed (HTTP ${res.status})`);
+  }
+
+  try {
+    fs.unlinkSync(rec.filePath);
+  } catch {}
+  activeRecordings.delete(recordingId);
+
+  return data;
+});
+
+// --- IPC HANDLERS: CONFIG, BACKEND & ATTENDANCE ---
 ipcMain.handle('get-kiosk-config', () => getPublicConfig());
 
 ipcMain.handle('save-kiosk-config', (_event, patch) => {
@@ -228,6 +330,14 @@ ipcMain.handle('get-teams-token', async () => {
 
 ipcMain.handle('kiosk-notify-chat', async (_event, payload) => {
   return await callToolboxBackend('POST', 'notify_chat', payload);
+});
+
+ipcMain.handle('kiosk-get-roster', async (_event, { committeeName }) => {
+  return await callToolboxBackend('POST', 'get_roster', { committeeName });
+});
+
+ipcMain.handle('kiosk-save-attendance', async (_event, payload) => {
+  return await callToolboxBackend('POST', 'save_attendance', payload);
 });
 
 ipcMain.handle('kiosk-heartbeat', async (_event, payload) => {
@@ -368,6 +478,19 @@ app.whenReady().then(() => {
 
   session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
     callback(ALLOWED_PERMISSIONS.has(permission));
+  });
+
+  session.defaultSession.setDisplayMediaRequestHandler((_request, callback) => {
+    desktopCapturer
+      .getSources({ types: ['screen'] })
+      .then((sources) => {
+        if (sources && sources.length > 0) {
+          callback({ video: sources[0], audio: 'loopback' });
+        } else {
+          callback({});
+        }
+      })
+      .catch(() => callback({}));
   });
 
   createDualWindows();
