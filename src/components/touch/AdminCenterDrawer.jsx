@@ -1,0 +1,338 @@
+import React, { useState, useEffect } from 'react';
+import {
+  LogOut,
+  Mic,
+  Monitor,
+  MonitorCheck,
+  RefreshCw,
+  RotateCcw,
+  Save,
+  Settings,
+  Sliders,
+  Video,
+  Volume2,
+  X,
+} from 'lucide-react';
+
+export default function AdminCenterDrawer({
+  isPinPromptOpen,
+  onClosePinPrompt,
+  onPinSuccess,
+  isOpen,
+  onClose,
+  kioskConfig,
+  diagnostics,
+  isScanningDevices,
+  onRescanDevices,
+  onSaveHardwarePref,
+  onVolumeChange,
+  onZoomChange,
+  onConfigSaved,
+  onReconnect,
+}) {
+  const [adminPinEntry, setAdminPinEntry] = useState('');
+  const [adminPinError, setAdminPinError] = useState('');
+  const [configApiUrlDraft, setConfigApiUrlDraft] = useState(kioskConfig?.apiBaseUrl || '');
+  const [configKeyDraft, setConfigKeyDraft] = useState('');
+  const [savingBackendConfig, setSavingBackendConfig] = useState(false);
+
+  useEffect(() => {
+    if (isPinPromptOpen) {
+      setAdminPinEntry('');
+      setAdminPinError('');
+    }
+  }, [isPinPromptOpen]);
+
+  useEffect(() => {
+    setConfigApiUrlDraft(kioskConfig?.apiBaseUrl || '');
+  }, [kioskConfig?.apiBaseUrl]);
+
+  const handleSaveBackendSettings = async () => {
+    setSavingBackendConfig(true);
+    try {
+      const updated = await window.api.saveKioskConfig({
+        apiBaseUrl: configApiUrlDraft.trim(),
+        ...(configKeyDraft.trim() ? { kioskApiKey: configKeyDraft.trim() } : {}),
+      });
+      onConfigSaved?.(updated);
+      setConfigKeyDraft('');
+      await onReconnect?.();
+    } finally {
+      setSavingBackendConfig(false);
+    }
+  };
+
+  return (
+    <>
+      {isPinPromptOpen && (
+        <div className="absolute inset-0 bg-black/60 backdrop-blur-sm z-[120] flex items-center justify-center p-6">
+          <div className="bg-slate-900 text-white border border-slate-700 rounded-3xl p-8 w-full max-w-md shadow-2xl flex flex-col items-center">
+            <div className="w-full flex justify-between items-center mb-4">
+              <div className="flex items-center gap-2 text-ewc-mint font-bold uppercase tracking-wider text-sm">
+                <Sliders className="w-5 h-5" /> Admin Access
+              </div>
+              <button
+                onClick={onClosePinPrompt}
+                className="w-10 h-10 bg-slate-800 hover:bg-slate-700 rounded-xl flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <p className="text-slate-400 text-sm mb-5">Enter Admin PIN to open System Center</p>
+            <div className="flex gap-4 mb-4">
+              {[...Array(4)].map((_, i) => (
+                <div
+                  key={i}
+                  className={`w-5 h-5 rounded-full transition-colors ${
+                    adminPinEntry.length > i ? 'bg-ewc-mint' : 'bg-slate-700'
+                  }`}
+                />
+              ))}
+            </div>
+            {adminPinError && <p className="text-rose-400 font-bold text-xs mb-4">{adminPinError}</p>}
+            <div className="grid grid-cols-3 gap-3 w-full">
+              {[1, 2, 3, 4, 5, 6, 7, 8, 9, 'Clear', 0, 'OK'].map((k, idx) => (
+                <button
+                  key={idx}
+                  onClick={() => {
+                    setAdminPinError('');
+                    if (k === 'Clear') setAdminPinEntry('');
+                    else if (k === 'OK') {
+                      if (adminPinEntry === String(kioskConfig.adminPin || '9999')) {
+                        setAdminPinEntry('');
+                        onPinSuccess?.();
+                      } else {
+                        setAdminPinError('Incorrect Admin PIN');
+                        setAdminPinEntry('');
+                      }
+                    } else if (adminPinEntry.length < 4) {
+                      setAdminPinEntry((prev) => prev + k);
+                    }
+                  }}
+                  className="py-4 text-xl font-bold bg-slate-800 hover:bg-slate-700 rounded-xl active:scale-95 transition cursor-pointer"
+                >
+                  {k}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {isOpen && (
+        <div className="absolute inset-0 bg-black/40 backdrop-blur-xs z-[95] flex">
+          <div className="w-[520px] h-full bg-slate-900 border-r border-slate-800 shadow-2xl p-7 flex flex-col justify-between text-white overflow-y-auto">
+            <div>
+              <div className="flex justify-between items-center border-b border-slate-800 pb-4 mb-5">
+                <div className="flex items-center gap-3">
+                  <Sliders className="w-6 h-6 text-ewc-mint" />
+                  <h3 className="text-2xl font-bold tracking-wide">System Admin Center</h3>
+                </div>
+                <button
+                  onClick={onClose}
+                  className="w-11 h-11 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl flex items-center justify-center cursor-pointer"
+                >
+                  <X className="w-6 h-6" />
+                </button>
+              </div>
+
+              <div className="space-y-4">
+                <div className="bg-slate-950 border border-slate-800 rounded-2xl p-4 space-y-3">
+                  <div className="flex justify-between items-center">
+                    <h4 className="text-xs font-bold uppercase tracking-wider text-slate-400 flex items-center gap-2">
+                      <MonitorCheck className="w-4 h-4 text-ewc-mint" /> Audio &amp; Camera Hardware
+                    </h4>
+                    <button
+                      onClick={onRescanDevices}
+                      className="px-3 py-1 bg-slate-800 hover:bg-slate-700 rounded-lg text-xs font-bold text-slate-300 flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${isScanningDevices ? 'animate-spin' : ''}`} />
+                      Rescan
+                    </button>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-bold text-slate-400 flex items-center justify-between">
+                      <span className="flex items-center gap-1.5">
+                        <Mic className="w-3.5 h-3.5 text-ewc-mint" /> Preferred Microphone
+                      </span>
+                      <span className="text-emerald-400 font-mono truncate max-w-[230px]">
+                        {diagnostics?.resolvedMicLabel || 'Scanning...'}
+                      </span>
+                    </label>
+                    <select
+                      value={kioskConfig.preferredMicLabel}
+                      onChange={(e) => onSaveHardwarePref({ preferredMicLabel: e.target.value })}
+                      className="w-full bg-slate-900 border border-slate-700 rounded-xl p-2.5 text-xs text-slate-100 outline-none"
+                    >
+                      <option value="">Auto-Detect Conference Hardware (Recommended)</option>
+                      {(diagnostics?.mics || []).map((m, idx) => (
+                        <option key={`${m.deviceId}-${idx}`} value={m.label}>
+                          {m.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-bold text-slate-400 flex items-center justify-between">
+                      <span className="flex items-center gap-1.5">
+                        <Volume2 className="w-3.5 h-3.5 text-ewc-mint" /> Preferred Speaker
+                      </span>
+                      <span className="text-emerald-400 font-mono truncate max-w-[230px]">
+                        {diagnostics?.resolvedSpeakerLabel || 'Scanning...'}
+                      </span>
+                    </label>
+                    <select
+                      value={kioskConfig.preferredSpeakerLabel}
+                      onChange={(e) => onSaveHardwarePref({ preferredSpeakerLabel: e.target.value })}
+                      className="w-full bg-slate-900 border border-slate-700 rounded-xl p-2.5 text-xs text-slate-100 outline-none"
+                    >
+                      <option value="">Auto-Detect Conference Hardware (Avoids TV HDMI)</option>
+                      {(diagnostics?.speakers || []).map((s, idx) => (
+                        <option key={`${s.deviceId}-${idx}`} value={s.label}>
+                          {s.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-bold text-slate-400 flex items-center justify-between">
+                      <span className="flex items-center gap-1.5">
+                        <Video className="w-3.5 h-3.5 text-ewc-mint" /> Preferred Camera
+                      </span>
+                      <span className="text-emerald-400 font-mono truncate max-w-[230px]">
+                        {diagnostics?.resolvedCameraLabel || 'Scanning...'}
+                      </span>
+                    </label>
+                    <select
+                      value={kioskConfig.preferredCameraLabel}
+                      onChange={(e) => onSaveHardwarePref({ preferredCameraLabel: e.target.value })}
+                      className="w-full bg-slate-900 border border-slate-700 rounded-xl p-2.5 text-xs text-slate-100 outline-none"
+                    >
+                      <option value="">Auto-Detect Conference Camera</option>
+                      {(diagnostics?.cameras || []).map((c, idx) => (
+                        <option key={`${c.deviceId}-${idx}`} value={c.label}>
+                          {c.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="pt-2 border-t border-slate-800 space-y-2">
+                    <div className="flex justify-between text-xs">
+                      <span className="font-bold text-slate-400 uppercase">Room Call Volume</span>
+                      <span className="font-mono font-bold text-ewc-mint">{kioskConfig.volume}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min="0"
+                      max="100"
+                      value={kioskConfig.volume}
+                      onChange={(e) => onVolumeChange(e.target.value)}
+                      className="w-full h-2.5 bg-slate-800 rounded-lg appearance-none accent-ewc-mint cursor-pointer"
+                    />
+                    <button
+                      onClick={() => window.api?.triggerCallAction?.('play-test-chime')}
+                      className="w-full py-2.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-ewc-mint font-bold text-xs uppercase tracking-wider rounded-xl cursor-pointer transition"
+                    >
+                      Play Speaker Test Chime
+                    </button>
+                  </div>
+                </div>
+
+                <div className="bg-slate-950 border border-slate-800 rounded-2xl p-4 space-y-3">
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-slate-400 flex items-center gap-2">
+                    <Monitor className="w-4 h-4 text-amber-400" /> Display &amp; Panel Scaling
+                  </h4>
+                  <button
+                    onClick={() => window.api?.swapDisplays?.()}
+                    className="w-full py-2.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 font-bold text-xs uppercase tracking-wider rounded-xl cursor-pointer transition"
+                  >
+                    Swap Touchscreen ↔ Wall TV Screens ({kioskConfig.swapDisplays ? 'Swapped' : 'Default'})
+                  </button>
+                  <div className="space-y-1">
+                    <div className="flex justify-between text-xs">
+                      <span className="font-bold text-slate-400 uppercase">Touchscreen UI Scale</span>
+                      <span className="font-mono font-bold text-ewc-mint">
+                        {Math.round((kioskConfig.uiZoom || 1) * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min="0.80"
+                      max="1.20"
+                      step="0.05"
+                      value={kioskConfig.uiZoom || 1}
+                      onChange={(e) => onZoomChange(e.target.value)}
+                      className="w-full h-2.5 bg-slate-800 rounded-lg appearance-none accent-ewc-mint cursor-pointer"
+                    />
+                  </div>
+                </div>
+
+                <div className="bg-slate-950 border border-slate-800 rounded-2xl p-4 space-y-3">
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-slate-400 flex items-center gap-2">
+                    <Settings className="w-4 h-4 text-sky-400" /> Toolbox Backend Link
+                  </h4>
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                      API Base URL
+                    </label>
+                    <input
+                      type="text"
+                      value={configApiUrlDraft}
+                      onChange={(e) => setConfigApiUrlDraft(e.target.value)}
+                      placeholder="https://ewc-api-backend-btecd5gtajbhevfx.canadaeast-01.azurewebsites.net/api"
+                      className="w-full bg-slate-900 border border-slate-700 rounded-xl p-2.5 text-xs font-mono text-slate-100 outline-none focus:border-ewc-mint"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                      Kiosk API Key {kioskConfig.hasKioskApiKey ? '(Saved & Encrypted)' : '(Required)'}
+                    </label>
+                    <input
+                      type="password"
+                      value={configKeyDraft}
+                      onChange={(e) => setConfigKeyDraft(e.target.value)}
+                      placeholder={
+                        kioskConfig.hasKioskApiKey
+                          ? '•••••••••••• (leave blank to keep saved key)'
+                          : 'Paste BOARDROOM_KIOSK_API_KEY here'
+                      }
+                      className="w-full bg-slate-900 border border-slate-700 rounded-xl p-2.5 text-xs font-mono text-slate-100 outline-none focus:border-ewc-mint"
+                    />
+                  </div>
+                  <button
+                    onClick={handleSaveBackendSettings}
+                    disabled={savingBackendConfig}
+                    className="w-full py-2.5 bg-ewc-blue hover:bg-ewc-dark text-white font-bold text-xs uppercase tracking-wider rounded-xl flex items-center justify-center gap-2 cursor-pointer transition disabled:opacity-50"
+                  >
+                    <Save className="w-4 h-4" />
+                    {savingBackendConfig ? 'Saving & Reconnecting...' : 'Save & Reconnect'}
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div className="space-y-2.5 pt-5">
+              <button
+                onClick={() => window.api?.relaunchKiosk?.()}
+                className="w-full h-12 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-bold text-sm rounded-xl flex items-center justify-center gap-2 cursor-pointer transition"
+              >
+                <RotateCcw className="w-4 h-4" /> Restart Kiosk Application
+              </button>
+              <button
+                onClick={() => window.api?.exitKiosk?.()}
+                className="w-full h-12 bg-red-950/50 hover:bg-red-950 border border-red-900/60 text-red-400 font-bold text-sm rounded-xl flex items-center justify-center gap-2 cursor-pointer transition"
+              >
+                <LogOut className="w-4 h-4" /> Terminate Kiosk Application
+              </button>
+            </div>
+          </div>
+          <div className="flex-1" onClick={onClose} />
+        </div>
+      )}
+    </>
+  );
+}

@@ -6,11 +6,11 @@ const {
   globalShortcut,
   session,
   powerSaveBlocker,
-  safeStorage,
   desktopCapturer,
 } = require('electron');
 const path = require('path');
-const fs = require('fs');
+const { loadRawConfig, getPublicConfig, saveConfigPatch } = require('./kioskConfig');
+const { callToolboxBackend, registerRecordingIpcHandlers } = require('./kioskApi');
 
 app.commandLine.appendSwitch('disable-background-timer-throttling');
 app.commandLine.appendSwitch('use-fake-ui-for-media-stream');
@@ -21,119 +21,8 @@ let mainWindow = null;
 let tvWindow = null;
 let powerBlockerId = null;
 
-const activeRecordings = new Map();
-
-const DEFAULT_CONFIG = {
-  apiBaseUrl: isPackaged
-    ? 'https://ewc-api-backend-btecd5gtajbhevfx.canadaeast-01.azurewebsites.net/api'
-    : 'http://127.0.0.1:7071/api',
-  kioskApiKeyEnc: '',
-  kioskApiKeyPlain: '',
-  adminPin: '9999',
-  swapDisplays: false,
-  uiZoom: 1.0,
-  volume: 85,
-  preferredMicLabel: '',
-  preferredSpeakerLabel: '',
-  preferredCameraLabel: '',
-};
-
-function getConfigPath() {
-  return path.join(app.getPath('userData'), 'kiosk-config.json');
-}
-
-function getRecordingsDir() {
-  const dir = path.join(app.getPath('userData'), 'recordings');
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true });
-  }
-  return dir;
-}
-
-function loadRawConfig() {
-  try {
-    const filePath = getConfigPath();
-    if (!fs.existsSync(filePath)) return { ...DEFAULT_CONFIG };
-    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-    return { ...DEFAULT_CONFIG, ...parsed };
-  } catch (err) {
-    console.warn('[KioskConfig] Could not read config, using defaults:', err.message);
-    return { ...DEFAULT_CONFIG };
-  }
-}
-
-function getDecryptedKioskKey(rawCfg) {
-  if (process.env.EWC_KIOSK_API_KEY) {
-    return process.env.EWC_KIOSK_API_KEY.trim();
-  }
-  if (rawCfg.kioskApiKeyEnc && safeStorage.isEncryptionAvailable()) {
-    try {
-      return safeStorage.decryptString(Buffer.from(rawCfg.kioskApiKeyEnc, 'base64')).trim();
-    } catch (err) {
-      console.warn('[KioskConfig] Failed to decrypt kiosk key:', err.message);
-    }
-  }
-  return String(rawCfg.kioskApiKeyPlain || '').trim();
-}
-
-function getPublicConfig(rawCfg = loadRawConfig()) {
-  const hasKioskApiKey = Boolean(getDecryptedKioskKey(rawCfg));
-  return {
-    apiBaseUrl: rawCfg.apiBaseUrl,
-    hasKioskApiKey,
-    adminPin: rawCfg.adminPin || '9999',
-    swapDisplays: Boolean(rawCfg.swapDisplays),
-    uiZoom: Number(rawCfg.uiZoom || 1.0),
-    volume: Number(rawCfg.volume ?? 85),
-    preferredMicLabel: String(rawCfg.preferredMicLabel || ''),
-    preferredSpeakerLabel: String(rawCfg.preferredSpeakerLabel || ''),
-    preferredCameraLabel: String(rawCfg.preferredCameraLabel || ''),
-    appVersion: app.getVersion(),
-  };
-}
-
-function saveConfigPatch(patch = {}) {
-  const current = loadRawConfig();
-  const next = { ...current };
-
-  if (patch.apiBaseUrl !== undefined) {
-    next.apiBaseUrl = String(patch.apiBaseUrl).trim().replace(/\/+$/, '');
-  }
-  if (patch.kioskApiKey !== undefined && String(patch.kioskApiKey).trim() !== '') {
-    const cleanKey = String(patch.kioskApiKey).trim();
-    if (safeStorage.isEncryptionAvailable()) {
-      next.kioskApiKeyEnc = safeStorage.encryptString(cleanKey).toString('base64');
-      next.kioskApiKeyPlain = '';
-    } else {
-      next.kioskApiKeyPlain = cleanKey;
-      next.kioskApiKeyEnc = '';
-    }
-  }
-  if (patch.adminPin !== undefined && /^\d{4}$/.test(String(patch.adminPin).trim())) {
-    next.adminPin = String(patch.adminPin).trim();
-  }
-  if (patch.swapDisplays !== undefined) {
-    next.swapDisplays = Boolean(patch.swapDisplays);
-  }
-  if (patch.uiZoom !== undefined) {
-    next.uiZoom = Math.max(0.75, Math.min(1.25, Number(patch.uiZoom) || 1.0));
-  }
-  if (patch.volume !== undefined) {
-    next.volume = Math.max(0, Math.min(100, Number(patch.volume)));
-  }
-  if (patch.preferredMicLabel !== undefined) {
-    next.preferredMicLabel = String(patch.preferredMicLabel);
-  }
-  if (patch.preferredSpeakerLabel !== undefined) {
-    next.preferredSpeakerLabel = String(patch.preferredSpeakerLabel);
-  }
-  if (patch.preferredCameraLabel !== undefined) {
-    next.preferredCameraLabel = String(patch.preferredCameraLabel);
-  }
-
-  fs.writeFileSync(getConfigPath(), JSON.stringify(next, null, 2), 'utf8');
-
-  const pub = getPublicConfig(next);
+function applyConfigPatch(patch = {}) {
+  const pub = saveConfigPatch(patch);
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.setZoomFactor(pub.uiZoom);
     mainWindow.webContents.send('onConfigUpdated', pub);
@@ -144,157 +33,13 @@ function saveConfigPatch(patch = {}) {
   return pub;
 }
 
-function resolveApiBase(rawCfg) {
-  return rawCfg.apiBaseUrl
-    .replace(/\/+$/, '')
-    .replace(/^http:\/\/localhost(?=[:/]|$)/i, 'http://127.0.0.1');
-}
-
-async function callToolboxBackend(method, queryOrAction, bodyObj = null) {
-  const rawCfg = loadRawConfig();
-  const key = getDecryptedKioskKey(rawCfg);
-
-  if (!key) {
-    const err = new Error(
-      'KIOSK_UNCONFIGURED: Kiosk API Key is not set yet. Open System Admin Center (5-tap logo) to configure.'
-    );
-    err.code = 'KIOSK_UNCONFIGURED';
-    throw err;
-  }
-
-  const base = resolveApiBase(rawCfg);
-  const url =
-    method === 'GET'
-      ? `${base}/boardroomKiosk?action=${encodeURIComponent(queryOrAction)}`
-      : `${base}/boardroomKiosk`;
-
-  let res;
-  try {
-    res = await fetch(url, {
-      method,
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Kiosk-Key': key,
-      },
-      ...(method === 'POST'
-        ? { body: JSON.stringify({ action: queryOrAction, ...(bodyObj || {}) }) }
-        : {}),
-    });
-  } catch (netErr) {
-    const causeMsg = netErr?.cause?.message || netErr?.message || 'Network error';
-    console.error(`[Backend] Fetch failed for ${url}:`, causeMsg);
-    throw new Error(`Cannot reach ${url} (${causeMsg})`);
-  }
-
-  const rawText = await res.text();
-  let data = {};
-  try {
-    data = rawText ? JSON.parse(rawText) : {};
-  } catch {
-    data = {};
-  }
-
-  if (!res.ok) {
-    const detail = data.error || rawText || `HTTP ${res.status}`;
-    console.error(`[Backend] ${method} ${url} returned ${res.status}:`, detail);
-    throw new Error(`HTTP ${res.status}: ${detail}`);
-  }
-  return data;
-}
-
-// --- LOCAL CRASH-PROOF RECORDING & GEMINI AI MINUTES UPLOAD ---
-ipcMain.handle('recording-start', (_event, { committeeName }) => {
-  const recId = `rec_${Date.now()}`;
-  const safeName = String(committeeName || 'meeting')
-    .replace(/[^a-z0-9]+/gi, '_')
-    .toLowerCase();
-  const filePath = path.join(getRecordingsDir(), `${recId}_${safeName}.webm`);
-  fs.writeFileSync(filePath, Buffer.alloc(0));
-  activeRecordings.set(recId, { filePath, bytes: 0, committeeName: committeeName || '' });
-  return { recordingId: recId, filePath };
-});
-
-ipcMain.handle('recording-chunk', (_event, { recordingId, chunk }) => {
-  const rec = activeRecordings.get(recordingId);
-  if (!rec || !chunk) return { ok: false };
-  const buf = Buffer.from(chunk);
-  fs.appendFileSync(rec.filePath, buf);
-  rec.bytes += buf.length;
-  return { ok: true, bytes: rec.bytes };
-});
-
-ipcMain.handle('recording-discard', (_event, { recordingId }) => {
-  const rec = activeRecordings.get(recordingId);
-  if (rec) {
-    try {
-      if (fs.existsSync(rec.filePath)) fs.unlinkSync(rec.filePath);
-    } catch {}
-    activeRecordings.delete(recordingId);
-  }
-  return { discarded: true };
-});
-
-ipcMain.handle('recording-generate-minutes', async (_event, payload) => {
-  const { recordingId, committeeName, meetingId, speakerLog, remoteAttendees } = payload || {};
-  const rec = activeRecordings.get(recordingId);
-  if (!rec || !fs.existsSync(rec.filePath)) {
-    throw new Error('Recording file not found on disk.');
-  }
-
-  const rawCfg = loadRawConfig();
-  const key = getDecryptedKioskKey(rawCfg);
-  if (!key) {
-    throw new Error('Kiosk API Key is not configured.');
-  }
-
-  const audioBuffer = fs.readFileSync(rec.filePath);
-  if (audioBuffer.length < 1024) {
-    throw new Error('Recording is too short or empty to generate minutes.');
-  }
-
-  const formData = new FormData();
-  formData.append('committeeName', String(committeeName || rec.committeeName || 'Committee'));
-  if (meetingId) formData.append('meetingId', String(meetingId));
-  formData.append('speakerLog', JSON.stringify(Array.isArray(speakerLog) ? speakerLog : []));
-  formData.append(
-    'remoteAttendees',
-    JSON.stringify(Array.isArray(remoteAttendees) ? remoteAttendees : [])
-  );
-  const blob = new Blob([audioBuffer], { type: 'audio/webm' });
-  formData.append('file', blob, path.basename(rec.filePath));
-
-  const url = `${resolveApiBase(rawCfg)}/generateMinutes`;
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: {
-      'X-Kiosk-Key': key,
-    },
-    body: formData,
-  });
-
-  const rawText = await res.text();
-  let data = {};
-  try {
-    data = rawText ? JSON.parse(rawText) : {};
-  } catch {}
-
-  if (!res.ok) {
-    throw new Error(data.error || rawText || `AI Minutes generation failed (HTTP ${res.status})`);
-  }
-
-  try {
-    fs.unlinkSync(rec.filePath);
-  } catch {}
-  activeRecordings.delete(recordingId);
-
-  return data;
-});
+registerRecordingIpcHandlers(ipcMain);
 
 // --- IPC HANDLERS: CONFIG, BACKEND & ATTENDANCE ---
 ipcMain.handle('get-kiosk-config', () => getPublicConfig());
 
 ipcMain.handle('save-kiosk-config', (_event, patch) => {
-  const updated = saveConfigPatch(patch);
+  const updated = applyConfigPatch(patch);
   if (patch?.swapDisplays !== undefined) {
     positionWindowsToDisplays();
   }
@@ -303,13 +48,13 @@ ipcMain.handle('save-kiosk-config', (_event, patch) => {
 
 ipcMain.handle('swap-displays', () => {
   const current = loadRawConfig();
-  const updated = saveConfigPatch({ swapDisplays: !current.swapDisplays });
+  const updated = applyConfigPatch({ swapDisplays: !current.swapDisplays });
   positionWindowsToDisplays();
   return updated;
 });
 
 ipcMain.on('set-ui-zoom', (_event, zoomFactor) => {
-  saveConfigPatch({ uiZoom: zoomFactor });
+  applyConfigPatch({ uiZoom: zoomFactor });
 });
 
 ipcMain.handle('kiosk-bootstrap', async () => {
@@ -531,7 +276,7 @@ ipcMain.on('toggle-pip', (_event, isVisible) => {
 });
 
 ipcMain.on('set-volume', (_event, level) => {
-  saveConfigPatch({ volume: level });
+  applyConfigPatch({ volume: level });
   if (tvWindow && !tvWindow.isDestroyed()) {
     tvWindow.webContents.send('onVolumeChanged', level);
   }
