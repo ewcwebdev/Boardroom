@@ -15,6 +15,9 @@ export default function AttendanceDrawer({
   isOpen,
   onClose,
   committeeName,
+  meetingTitle,
+  isNewMeetingSession,
+  onSwitchSession,
   presentCount,
   attendanceError,
   attendanceSavedBanner,
@@ -53,8 +56,16 @@ export default function AttendanceDrawer({
             <div>
               <h3 className="text-2xl font-black text-slate-900">Roll Call &amp; Attendance</h3>
               <p className="text-xs text-slate-500 font-semibold">
-                {committeeName} • {presentCount} Present (remote Teams callers auto-checked)
+                {isNewMeetingSession ? 'New Meeting' : 'Linked'}:{' '}
+                <strong>{meetingTitle || committeeName}</strong> • {presentCount} Present
               </p>
+              <button
+                type="button"
+                onClick={onSwitchSession}
+                className="mt-1.5 text-[11px] font-black text-ewc-blue hover:underline uppercase tracking-wider cursor-pointer"
+              >
+                Switch / Start New Separate Meeting →
+              </button>
             </div>
           </div>
           <button

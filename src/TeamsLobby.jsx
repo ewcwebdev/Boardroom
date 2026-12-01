@@ -1,7 +1,8 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
 import {
   Activity,
   AlertTriangle,
+  Calendar,
   Check,
   CheckCircle2,
   Circle,
@@ -29,6 +30,7 @@ import TvActiveCallView from './components/tv/TvActiveCallView';
 import AttendanceDrawer from './components/touch/AttendanceDrawer';
 import RoomControlsDrawer from './components/touch/RoomControlsDrawer';
 import AiMinutesModal from './components/touch/AiMinutesModal';
+import MeetingSessionPickerModal from './components/touch/MeetingSessionPickerModal';
 
 export { pickBestHardwareDevice } from './utils/hardwareDevices';
 
@@ -37,6 +39,8 @@ const TeamsLobby = ({
   committeeName,
   meetingId,
   passcode,
+  initialMeetingId = '',
+  initialMeetingTitle = '',
   isExternal = false,
   screenRole,
   kioskConfig = {},
@@ -73,7 +77,13 @@ const TeamsLobby = ({
   const [committeeRoster, setCommitteeRoster] = useState([]);
   const [attendanceMap, setAttendanceMap] = useState({});
   const [offlineGuests, setOfflineGuests] = useState([]);
-  const [linkedMeetingId, setLinkedMeetingId] = useState('');
+  const [linkedMeetingId, setLinkedMeetingId] = useState(initialMeetingId || '');
+  const [linkedMeetingTitle, setLinkedMeetingTitle] = useState(initialMeetingTitle || '');
+  const [isNewMeetingSession, setIsNewMeetingSession] = useState(false);
+  const [todaysCommitteeMeetings, setTodaysCommitteeMeetings] = useState([]);
+  const [suggestedNewTitle, setSuggestedNewTitle] = useState('');
+  const [isSessionPickerOpen, setIsSessionPickerOpen] = useState(false);
+  const lastSyncedAiIdRef = useRef('');
   const [savingAttendance, setSavingAttendance] = useState(false);
   const [attendanceSavedBanner, setAttendanceSavedBanner] = useState('');
   const [attendanceError, setAttendanceError] = useState('');
@@ -110,38 +120,68 @@ const TeamsLobby = ({
   const hasActiveOverrides = isLocalMicMuted || !isLocalVideoOn || isPrivacyActive;
 
   // --- TOUCHSCREEN: LOAD COMMITTEE ROSTER FOR ROLL CALL ---
-  const loadCommitteeRosterForRollCall = useCallback(async () => {
-    if (screenRole !== 'touch' || isExternal || !committeeName || !window.api?.kioskGetRoster) {
-      return;
-    }
-    setLoadingRoster(true);
-    setAttendanceError('');
-    try {
-      const res = await window.api.kioskGetRoster(committeeName);
-      const rosterList = res.roster || [];
-      setCommitteeRoster(rosterList);
-      setLinkedMeetingId(res.meetingId || '');
-      setOfflineGuests(Array.isArray(res.offlineGuests) ? res.offlineGuests : []);
+  const loadCommitteeRosterForRollCall = useCallback(
+    async ({ meetingId = '', createNew = false, meetingTitle = '', suppressPicker = false } = {}) => {
+      if (screenRole !== 'touch' || isExternal || !committeeName || !window.api?.kioskGetRoster) {
+        return;
+      }
+      setLoadingRoster(true);
+      setAttendanceError('');
+      try {
+        const res = await window.api.kioskGetRoster(committeeName, {
+          ...(meetingId ? { meetingId } : {}),
+          ...(createNew ? { createNew: true } : {}),
+        });
 
-      const initialMap = { ...(res.existingAttendance || {}) };
-      rosterList.forEach((member) => {
-        if (!initialMap[member.entraId]) {
-          initialMap[member.entraId] = 'A';
+        const rosterList = res.roster || [];
+        setCommitteeRoster(rosterList);
+        setTodaysCommitteeMeetings(res.todaysMeetings || []);
+        setSuggestedNewTitle(res.suggestedNewTitle || `${committeeName} Meeting`);
+
+        if (createNew) {
+          setLinkedMeetingId('');
+          setLinkedMeetingTitle(meetingTitle || res.suggestedNewTitle || `${committeeName} Meeting`);
+          setIsNewMeetingSession(true);
+          setOfflineGuests([]);
+          const blankMap = {};
+          rosterList.forEach((m) => {
+            blankMap[m.entraId] = 'A';
+          });
+          setAttendanceMap(blankMap);
+        } else {
+          const resolvedId = res.meetingId || '';
+          setLinkedMeetingId(resolvedId);
+          setLinkedMeetingTitle(res.meetingTitle || res.suggestedNewTitle || `${committeeName} Meeting`);
+          setIsNewMeetingSession(!resolvedId);
+          setOfflineGuests(Array.isArray(res.offlineGuests) ? res.offlineGuests : []);
+
+          const initialMap = { ...(res.existingAttendance || {}) };
+          rosterList.forEach((m) => {
+            if (!initialMap[m.entraId]) initialMap[m.entraId] = 'A';
+          });
+          setAttendanceMap(initialMap);
+
+          if (res.needsSessionChoice && !suppressPicker) {
+            setIsSessionPickerOpen(true);
+          }
         }
-      });
-      setAttendanceMap(initialMap);
-    } catch (err) {
-      setAttendanceError(err?.message || 'Could not load committee roster.');
-    } finally {
-      setLoadingRoster(false);
-    }
-  }, [screenRole, isExternal, committeeName]);
+      } catch (err) {
+        setAttendanceError(err?.message || 'Could not load committee roster.');
+      } finally {
+        setLoadingRoster(false);
+      }
+    },
+    [screenRole, isExternal, committeeName]
+  );
 
   useEffect(() => {
     if (screenRole === 'touch' && !isExternal && committeeName) {
-      loadCommitteeRosterForRollCall();
+      loadCommitteeRosterForRollCall({
+        meetingId: initialMeetingId || '',
+        suppressPicker: Boolean(initialMeetingId),
+      });
     }
-  }, [screenRole, isExternal, committeeName, loadCommitteeRosterForRollCall]);
+  }, [screenRole, isExternal, committeeName, initialMeetingId, loadCommitteeRosterForRollCall]);
 
   // Auto-mark matching remote Teams callers as Present ('P') whenever they join!
   useEffect(() => {
@@ -168,13 +208,23 @@ const TeamsLobby = ({
     try {
       const res = await window.api.kioskSaveAttendance({
         committeeName,
-        meetingId: linkedMeetingId,
+        meetingId: isNewMeetingSession ? '' : linkedMeetingId,
+        createNew: isNewMeetingSession && !linkedMeetingId,
+        meetingTitle: linkedMeetingTitle,
         attendance: attendanceMap,
         offlineGuests,
       });
-      if (res?.meetingId) setLinkedMeetingId(res.meetingId);
+      if (res?.meetingId) {
+        setLinkedMeetingId(res.meetingId);
+        setLinkedMeetingTitle(res.meetingTitle || linkedMeetingTitle);
+        setIsNewMeetingSession(false);
+        loadCommitteeRosterForRollCall({
+          meetingId: res.meetingId,
+          suppressPicker: true,
+        });
+      }
       setAttendanceSavedBanner(
-        `Saved ${res?.presentCount ?? 0} Present to today's meeting record!`
+        `Saved ${res?.presentCount ?? 0} Present to "${res?.meetingTitle || linkedMeetingTitle}"!`
       );
       setTimeout(() => setAttendanceSavedBanner(''), 5000);
     } catch (err) {
@@ -237,11 +287,29 @@ const TeamsLobby = ({
     return () => unsub?.();
   }, [screenRole]);
 
+  useEffect(() => {
+    if (
+      screenRole === 'touch' &&
+      localRecState === 'done' &&
+      localRecResult?.meetingId &&
+      lastSyncedAiIdRef.current !== localRecResult.meetingId
+    ) {
+      lastSyncedAiIdRef.current = localRecResult.meetingId;
+      setLinkedMeetingId(localRecResult.meetingId);
+      if (localRecResult.title) setLinkedMeetingTitle(localRecResult.title);
+      setIsNewMeetingSession(false);
+      loadCommitteeRosterForRollCall({
+        meetingId: localRecResult.meetingId,
+        suppressPicker: true,
+      });
+    }
+  }, [screenRole, localRecState, localRecResult, loadCommitteeRosterForRollCall]);
+
   const runAction = useCallback((action, targetId = null) => {
     window.api?.triggerCallAction?.(action, targetId);
   }, []);
 
-  const handleTriggerGenerateMinutes = () => {
+  const handleTriggerGenerateMinutes = ({ createNew, meetingId: targetId, meetingTitle }) => {
     const checkedInNames = [
       ...committeeRoster
         .filter((m) => attendanceMap[m.entraId] === 'P')
@@ -251,7 +319,9 @@ const TeamsLobby = ({
         .map((g) => g.name),
     ];
     runAction('generate-ai-minutes', {
-      meetingId: linkedMeetingId,
+      meetingId: createNew ? '' : targetId,
+      createNew: Boolean(createNew),
+      meetingTitle: meetingTitle || '',
       checkedInNames,
     });
   };
@@ -350,6 +420,21 @@ const TeamsLobby = ({
                   />
                 </div>
               </div>
+
+              {!isExternal && committeeName && (
+                <button
+                  type="button"
+                  onClick={() => setIsSessionPickerOpen(true)}
+                  className="flex items-center gap-1.5 bg-sky-50 hover:bg-sky-100 border border-sky-200 text-sky-900 px-3 py-1 rounded-full text-[11px] font-black cursor-pointer transition max-w-[260px]"
+                  title="Switch or start a separate meeting record"
+                >
+                  <Calendar className="w-3.5 h-3.5 text-ewc-blue shrink-0" />
+                  <span className="truncate">
+                    {isNewMeetingSession ? 'New: ' : ''}
+                    {linkedMeetingTitle || committeeName}
+                  </span>
+                </button>
+              )}
             </div>
           </div>
 
@@ -724,6 +809,12 @@ const TeamsLobby = ({
         isOpen={isAttendanceOpen}
         onClose={() => setIsAttendanceOpen(false)}
         committeeName={committeeName}
+        meetingTitle={linkedMeetingTitle}
+        isNewMeetingSession={isNewMeetingSession}
+        onSwitchSession={() => {
+          setIsAttendanceOpen(false);
+          setIsSessionPickerOpen(true);
+        }}
         presentCount={presentCount}
         attendanceError={attendanceError}
         attendanceSavedBanner={attendanceSavedBanner}
@@ -736,8 +827,39 @@ const TeamsLobby = ({
         onAddOfflineGuest={handleAddOfflineGuest}
         onRemoveOfflineGuest={handleRemoveOfflineGuest}
         savingAttendance={savingAttendance}
-        onReloadRoster={loadCommitteeRosterForRollCall}
+        onReloadRoster={() =>
+          loadCommitteeRosterForRollCall({
+            meetingId: isNewMeetingSession ? '' : linkedMeetingId,
+            createNew: isNewMeetingSession,
+            meetingTitle: linkedMeetingTitle,
+            suppressPicker: true,
+          })
+        }
         onSaveAttendance={handleSaveAttendance}
+      />
+
+      {/* MEETING SESSION PICKER MODAL */}
+      <MeetingSessionPickerModal
+        isOpen={isSessionPickerOpen}
+        canDismiss={Boolean(linkedMeetingId) || isNewMeetingSession}
+        onClose={() => setIsSessionPickerOpen(false)}
+        committeeName={committeeName}
+        todaysMeetings={todaysCommitteeMeetings}
+        linkedMeetingId={linkedMeetingId}
+        isNewMeetingSession={isNewMeetingSession}
+        suggestedNewTitle={suggestedNewTitle}
+        onSelectExisting={(m) => {
+          setIsSessionPickerOpen(false);
+          loadCommitteeRosterForRollCall({ meetingId: m.id, suppressPicker: true });
+        }}
+        onStartNew={(title) => {
+          setIsSessionPickerOpen(false);
+          loadCommitteeRosterForRollCall({
+            createNew: true,
+            meetingTitle: title,
+            suppressPicker: true,
+          });
+        }}
       />
 
       {/* POST-RECORDING AI MINUTES MODAL */}
@@ -747,6 +869,11 @@ const TeamsLobby = ({
         localRecResult={localRecResult}
         localRecError={localRecError}
         committeeName={committeeName}
+        todaysMeetings={todaysCommitteeMeetings}
+        linkedMeetingId={linkedMeetingId}
+        linkedMeetingTitle={linkedMeetingTitle}
+        isNewMeetingSession={isNewMeetingSession}
+        suggestedNewTitle={suggestedNewTitle}
         onDiscard={() => runAction('discard-recording')}
         onGenerate={handleTriggerGenerateMinutes}
         onDismiss={() => runAction('dismiss-ai-modal')}

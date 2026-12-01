@@ -1,5 +1,5 @@
-import React from 'react';
-import { AlertTriangle, CheckCircle2, RefreshCw, Sparkles, Trash2 } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { AlertTriangle, CheckCircle2, FilePlus2, RefreshCw, Sparkles, Trash2 } from 'lucide-react';
 import { formatDuration } from '../../utils/hardwareDevices';
 
 export default function AiMinutesModal({
@@ -8,17 +8,61 @@ export default function AiMinutesModal({
   localRecResult,
   localRecError,
   committeeName,
+  todaysMeetings = [],
+  linkedMeetingId,
+  linkedMeetingTitle,
+  isNewMeetingSession,
+  suggestedNewTitle,
   onDiscard,
   onGenerate,
   onDismiss,
 }) {
+  const [targetValue, setTargetValue] = useState('NEW');
+  const [customNewTitle, setCustomNewTitle] = useState('');
+
+  useEffect(() => {
+    if (localRecState === 'ready') {
+      if (!isNewMeetingSession && linkedMeetingId) {
+        setTargetValue(linkedMeetingId);
+      } else {
+        setTargetValue('NEW');
+      }
+      setCustomNewTitle(
+        isNewMeetingSession && linkedMeetingTitle
+          ? linkedMeetingTitle
+          : suggestedNewTitle || `${committeeName} Meeting`
+      );
+    }
+  }, [
+    localRecState,
+    linkedMeetingId,
+    linkedMeetingTitle,
+    isNewMeetingSession,
+    suggestedNewTitle,
+    committeeName,
+  ]);
+
   if (!['ready', 'generating', 'done', 'error'].includes(localRecState)) {
     return null;
   }
 
+  const selectedExisting =
+    targetValue !== 'NEW' ? todaysMeetings.find((m) => m.id === targetValue) : null;
+
+  const triggerGenerate = () => {
+    const createNew = targetValue === 'NEW';
+    onGenerate({
+      createNew,
+      meetingId: createNew ? '' : targetValue,
+      meetingTitle: createNew
+        ? customNewTitle.trim() || suggestedNewTitle || `${committeeName} Meeting`
+        : selectedExisting?.title || linkedMeetingTitle || '',
+    });
+  };
+
   return (
     <div className="absolute inset-0 bg-black/55 backdrop-blur-sm z-[220] flex items-center justify-center p-6">
-      <div className="w-full max-w-xl bg-white rounded-3xl border border-slate-200 p-8 shadow-2xl space-y-6">
+      <div className="w-full max-w-xl bg-white rounded-3xl border border-slate-200 p-8 shadow-2xl space-y-5">
         {localRecState === 'ready' && (
           <>
             <div className="flex items-center gap-4">
@@ -33,13 +77,59 @@ export default function AiMinutesModal({
                 </p>
               </div>
             </div>
-            <p className="text-slate-600 text-base leading-relaxed">
-              Send this recording to <strong>Gemini AI</strong> to draft structured meeting
-              minutes (with motions, action items, and attendance) directly into{' '}
-              <strong>EWC Toolbox → Meetings &amp; Minutes</strong>? The audio file is deleted
-              immediately after the draft is created.
+
+            {/* TARGET MEETING DESTINATION PICKER */}
+            <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-3">
+              <label className="block text-xs font-black uppercase tracking-wider text-slate-500">
+                Save AI Draft Minutes To:
+              </label>
+              <select
+                value={targetValue}
+                onChange={(e) => setTargetValue(e.target.value)}
+                className="w-full p-3 bg-white border-2 border-slate-200 rounded-xl text-sm font-bold text-slate-800 outline-none focus:border-ewc-blue"
+              >
+                {todaysMeetings.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.meetingCode} — {m.title} ({m.status}
+                    {m.hasAiDraft ? ' • Has AI Draft' : ''})
+                  </option>
+                ))}
+                <option value="NEW">+ Create Brand New Separate Meeting Record</option>
+              </select>
+
+              {targetValue === 'NEW' && (
+                <div className="space-y-1">
+                  <label className="text-[11px] font-bold text-slate-500 flex items-center gap-1">
+                    <FilePlus2 className="w-3.5 h-3.5 text-ewc-blue" /> New Meeting Title
+                  </label>
+                  <input
+                    type="text"
+                    value={customNewTitle}
+                    onChange={(e) => setCustomNewTitle(e.target.value)}
+                    placeholder={suggestedNewTitle || `${committeeName} Meeting`}
+                    className="w-full p-2.5 bg-white border border-slate-300 rounded-xl text-sm font-bold text-slate-800 outline-none focus:border-ewc-blue"
+                  />
+                </div>
+              )}
+
+              {selectedExisting?.hasAiDraft && (
+                <div className="flex items-start gap-2 rounded-xl bg-amber-50 border border-amber-300 p-3 text-xs font-bold text-amber-900">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <span>
+                    This meeting already has an AI minutes draft. Generating here will replace its
+                    draft sections — select <strong>Create Brand New Separate Meeting</strong> above
+                    to keep both!
+                  </span>
+                </div>
+              )}
+            </div>
+
+            <p className="text-slate-600 text-sm leading-relaxed">
+              Gemini AI will draft structured meeting minutes (with motions, action items, and
+              attendance) directly into <strong>EWC Toolbox → Meetings &amp; Minutes</strong>. The
+              audio file is deleted immediately afterward.
             </p>
-            <div className="flex gap-3 pt-2">
+            <div className="flex gap-3 pt-1">
               <button
                 onClick={onDiscard}
                 className="flex-1 h-16 rounded-2xl border-2 border-slate-200 bg-slate-50 hover:bg-rose-50 hover:border-rose-200 hover:text-rose-700 text-slate-600 font-bold text-base flex items-center justify-center gap-2 cursor-pointer transition"
@@ -47,7 +137,7 @@ export default function AiMinutesModal({
                 <Trash2 className="w-5 h-5" /> Discard Audio
               </button>
               <button
-                onClick={onGenerate}
+                onClick={triggerGenerate}
                 className="flex-[1.6] h-16 rounded-2xl bg-ewc-blue hover:bg-ewc-dark text-white font-black text-lg shadow-lg flex items-center justify-center gap-2.5 cursor-pointer active:scale-95 transition"
               >
                 <Sparkles className="w-5 h-5" /> Generate AI Draft Minutes
@@ -129,7 +219,7 @@ export default function AiMinutesModal({
                 Discard Audio
               </button>
               <button
-                onClick={onGenerate}
+                onClick={triggerGenerate}
                 className="flex-1 h-14 rounded-2xl bg-ewc-blue hover:bg-ewc-dark text-white font-black text-sm flex items-center justify-center gap-2 cursor-pointer"
               >
                 <RefreshCw className="w-4 h-4" /> Retry Upload

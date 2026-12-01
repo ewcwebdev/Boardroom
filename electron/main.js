@@ -77,8 +77,9 @@ ipcMain.handle('kiosk-notify-chat', async (_event, payload) => {
   return await callToolboxBackend('POST', 'notify_chat', payload);
 });
 
-ipcMain.handle('kiosk-get-roster', async (_event, { committeeName }) => {
-  return await callToolboxBackend('POST', 'get_roster', { committeeName });
+ipcMain.handle('kiosk-get-roster', async (_event, payload) => {
+  const body = typeof payload === 'string' ? { committeeName: payload } : payload || {};
+  return await callToolboxBackend('POST', 'get_roster', body);
 });
 
 ipcMain.handle('kiosk-save-attendance', async (_event, payload) => {

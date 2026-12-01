@@ -75,6 +75,7 @@ export default function useLocalMeetingRecorder({ committeeName, kioskConfigRef 
       try {
         speakerLogRef.current = [];
         lastSpeakerStampRef.current = { speaker: '', sec: -10 };
+        seenRemoteAttendeesRef.current = new Set();
 
         (remoteParticipants || []).forEach((p) => {
           if (p?.displayName) seenRemoteAttendeesRef.current.add(p.displayName);
@@ -226,7 +227,7 @@ export default function useLocalMeetingRecorder({ committeeName, kioskConfigRef 
   }, [updateLocalRecState]);
 
   const generateMinutes = useCallback(
-    async ({ meetingId, checkedInNames } = {}, onBeforeUpload) => {
+    async ({ meetingId, createNew, meetingTitle, checkedInNames } = {}, onBeforeUpload) => {
       if (!localRecIdRef.current) return;
       updateLocalRecState('generating', { error: '', result: null });
       onBeforeUpload?.();
@@ -238,7 +239,9 @@ export default function useLocalMeetingRecorder({ committeeName, kioskConfigRef 
         const res = await window.api.recordingGenerateMinutes({
           recordingId: localRecIdRef.current,
           committeeName: committeeNameRef.current || 'Committee',
-          meetingId: meetingId || '',
+          meetingId: createNew ? '' : meetingId || '',
+          createNew: Boolean(createNew),
+          meetingTitle: meetingTitle || '',
           speakerLog: speakerLogRef.current,
           remoteAttendees: mergedAttendees,
         });

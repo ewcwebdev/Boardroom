@@ -23,8 +23,13 @@ contextBridge.exposeInMainWorld('api', {
   getTeamsToken: () => ipcRenderer.invoke('get-teams-token'),
   kioskNotifyChat: (payload) => ipcRenderer.invoke('kiosk-notify-chat', payload),
   kioskSendHeartbeat: (payload) => ipcRenderer.invoke('kiosk-heartbeat', payload),
-  kioskGetRoster: (committeeName) =>
-    ipcRenderer.invoke('kiosk-get-roster', { committeeName }),
+  kioskGetRoster: (committeeNameOrPayload, opts = {}) =>
+    ipcRenderer.invoke(
+      'kiosk-get-roster',
+      typeof committeeNameOrPayload === 'string'
+        ? { committeeName: committeeNameOrPayload, ...opts }
+        : committeeNameOrPayload
+    ),
   kioskSaveAttendance: (payload) => ipcRenderer.invoke('kiosk-save-attendance', payload),
 
   // --- LOCAL CRASH-PROOF RECORDING & GEMINI AI MINUTES ---

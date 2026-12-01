@@ -18,6 +18,7 @@ const IGNORED_DIRS = new Set([
   '.idea',
   'coverage',
   '.cache',
+  'gemini-context',
 ]);
 
 const IGNORED_FILES = new Set([
@@ -62,7 +63,9 @@ const LANG_MAP = {
 
 function parseArgs(argv) {
   const opts = {
-    out: path.join(ROOT_DIR, 'gemini-context.md'),
+    out: null,
+    single: false,
+    maxLines: 2000,
     includeSvg: false,
     includeSelf: false,
     redact: true,
@@ -76,10 +79,20 @@ function parseArgs(argv) {
     if (arg === '--out' || arg === '-o') {
       const next = argv[++i];
       if (!next) {
-        console.error('Error: --out requires a file path.');
+        console.error('Error: --out requires a path.');
         process.exit(1);
       }
       opts.out = path.resolve(process.cwd(), next);
+    } else if (arg === '--single') {
+      opts.single = true;
+    } else if (arg === '--max-lines') {
+      const next = argv[++i];
+      const parsed = Number(next);
+      if (!next || !Number.isInteger(parsed) || parsed <= 0) {
+        console.error('Error: --max-lines requires a positive integer.');
+        process.exit(1);
+      }
+      opts.maxLines = parsed;
     } else if (arg === '--include-svg') {
       opts.includeSvg = true;
     } else if (arg === '--include-self') {
@@ -94,15 +107,23 @@ function parseArgs(argv) {
       console.log(`Usage: node scripts/export-context.js [options]
 
 Options:
-  -o, --out <path>   Output markdown file path (default: gemini-context.md)
+  -o, --out <path>   Output directory (default: gemini-context/) or file with --single
+  --single           Export into a single combined file (default out: gemini-context.md)
+  --max-lines <n>    Soft max source lines per chunk in multi-file mode (default: 2000)
   --clip             Copy the generated context to the system clipboard
-  --stdout           Print the context to stdout instead of writing a file
+  --stdout           Print a single combined context to stdout instead of writing files
   --no-redact        Disable automatic redaction of hardcoded secrets/passwords
   --include-svg      Include .svg files (excluded by default to save tokens)
   --include-self     Include this export script in the output
   -h, --help         Show this help message`);
       process.exit(0);
     }
+  }
+
+  if (!opts.out) {
+    opts.out = opts.single
+      ? path.join(ROOT_DIR, 'gemini-context.md')
+      : path.join(ROOT_DIR, 'gemini-context');
   }
 
   return opts;
@@ -160,19 +181,23 @@ function collectFiles(dir, opts, results = [], skipped = []) {
     return a.name.localeCompare(b.name);
   });
 
+  const resolvedOut = path.resolve(opts.out);
+
   for (const entry of entries) {
     const fullPath = path.join(dir, entry.name);
+    const resolvedFull = path.resolve(fullPath);
     const relPath = path.relative(ROOT_DIR, fullPath).replace(/\\/g, '/');
 
     if (entry.isDirectory()) {
       if (IGNORED_DIRS.has(entry.name)) continue;
+      if (!opts.single && !opts.stdout && resolvedFull === resolvedOut) continue;
       collectFiles(fullPath, opts, results, skipped);
       continue;
     }
 
     if (!entry.isFile()) continue;
-    if (path.resolve(fullPath) === path.resolve(opts.out)) continue;
-    if (!opts.includeSelf && path.resolve(fullPath) === path.resolve(__filename)) continue;
+    if (resolvedFull === resolvedOut) continue;
+    if (!opts.includeSelf && resolvedFull === path.resolve(__filename)) continue;
     if (IGNORED_FILES.has(entry.name)) continue;
 
     if (isEnvFile(entry.name)) {
@@ -245,6 +270,101 @@ function buildTree(relPaths) {
   return ['.', ...render(root)].join('\n');
 }
 
+function getGroupForFile(relPath) {
+  if (!relPath.includes('/') || relPath.startsWith('electron/')) {
+    return {
+      order: 1,
+      slug: '01-electron-and-config',
+      title: 'Electron Main Process & Project Config',
+    };
+  }
+  if (relPath.startsWith('src/hooks/')) {
+    return {
+      order: 3,
+      slug: '03-hooks',
+      title: 'React Custom Hooks',
+    };
+  }
+  if (relPath.startsWith('src/components/tv/')) {
+    return {
+      order: 4,
+      slug: '04-tv-components',
+      title: 'Wall TV Display Components',
+    };
+  }
+  if (relPath.startsWith('src/components/touch/')) {
+    return {
+      order: 5,
+      slug: '05-touch-components',
+      title: 'Touchscreen Controller Components',
+    };
+  }
+  if (relPath.startsWith('src/utils/') || /^src\/[^/]+$/.test(relPath)) {
+    return {
+      order: 2,
+      slug: '02-app-shell-and-utils',
+      title: 'App Shell, Orchestrators & Utilities',
+    };
+  }
+  return {
+    order: 6,
+    slug: '06-other',
+    title: 'Other Source Files',
+  };
+}
+
+function splitGroupByMaxLines(group, maxLines) {
+  const files = group.files;
+  const totalLines = files.reduce((sum, f) => sum + f.lineCount, 0);
+
+  if (files.length <= 1 || totalLines <= maxLines) {
+    return [
+      {
+        fileName: `${group.slug}.md`,
+        title: group.title,
+        files,
+        lineCount: totalLines,
+      },
+    ];
+  }
+
+  const buckets = [];
+  let currentFiles = [];
+  let currentLines = 0;
+
+  for (const file of files) {
+    if (currentFiles.length > 0 && currentLines + file.lineCount > maxLines) {
+      buckets.push({ files: currentFiles, lineCount: currentLines });
+      currentFiles = [];
+      currentLines = 0;
+    }
+    currentFiles.push(file);
+    currentLines += file.lineCount;
+  }
+
+  if (currentFiles.length > 0) {
+    buckets.push({ files: currentFiles, lineCount: currentLines });
+  }
+
+  if (buckets.length === 1) {
+    return [
+      {
+        fileName: `${group.slug}.md`,
+        title: group.title,
+        files: buckets[0].files,
+        lineCount: buckets[0].lineCount,
+      },
+    ];
+  }
+
+  return buckets.map((bucket, idx) => ({
+    fileName: `${group.slug}-part${idx + 1}.md`,
+    title: `${group.title} (Part ${idx + 1}/${buckets.length})`,
+    files: bucket.files,
+    lineCount: bucket.lineCount,
+  }));
+}
+
 function copyToClipboard(text) {
   if (process.platform === 'win32') {
     const res = spawnSync('clip', { input: text, encoding: 'utf8' });
@@ -274,12 +394,12 @@ function main() {
 
   const { results, skipped } = collectFiles(ROOT_DIR, opts);
   const tree = buildTree(results.map((f) => f.relPath));
+  const generatedAt = new Date().toISOString();
 
   let totalLines = 0;
   let totalRedactions = 0;
-  const sections = [];
 
-  for (const file of results) {
+  const processedFiles = results.map((file) => {
     let content = file.content;
     if (opts.redact) {
       const res = redactSecrets(content);
@@ -291,14 +411,19 @@ function main() {
     const lang = LANG_MAP[file.ext] || '';
     const fence = getFence(content);
     const body = content.endsWith('\n') ? content : `${content}\n`;
-    sections.push(`## \`${file.relPath}\`\n\n${fence}${lang}\n${body}${fence}`);
-  }
+    const section = `## \`${file.relPath}\`\n\n${fence}${lang}\n${body}${fence}`;
+    return {
+      ...file,
+      lineCount,
+      section,
+    };
+  });
 
-  const header = [
+  const combinedHeader = [
     `# Codebase Context: ${projectName}`,
     '',
-    `- **Generated:** ${new Date().toISOString()}`,
-    `- **Included files:** ${results.length}`,
+    `- **Generated:** ${generatedAt}`,
+    `- **Included files:** ${processedFiles.length}`,
     `- **Total lines:** ${totalLines}`,
     '',
     '## Project Structure',
@@ -311,19 +436,126 @@ function main() {
     '',
   ].join('\n');
 
-  const output = `${header}${sections.join('\n\n')}\n`;
-  const approxTokens = Math.ceil(output.length / 4);
+  const combinedOutput = `${combinedHeader}${processedFiles.map((f) => f.section).join('\n\n')}\n`;
+  const totalApproxTokens = Math.ceil(combinedOutput.length / 4);
 
   if (opts.stdout) {
-    process.stdout.write(output);
-  } else {
+    process.stdout.write(combinedOutput);
+  } else if (opts.single) {
     fs.mkdirSync(path.dirname(opts.out), { recursive: true });
-    fs.writeFileSync(opts.out, output, 'utf8');
-    console.log(`Exported ${results.length} files (${totalLines} lines, ~${approxTokens.toLocaleString()} tokens)`);
+    fs.writeFileSync(opts.out, combinedOutput, 'utf8');
+    console.log(
+      `Exported ${processedFiles.length} files (${totalLines} lines, ~${totalApproxTokens.toLocaleString()} tokens)`
+    );
     if (opts.redact && totalRedactions > 0) {
-      console.log(`Redacted ${totalRedactions} hardcoded secret value(s) for safety (pass --no-redact to keep).`);
+      console.log(
+        `Redacted ${totalRedactions} hardcoded secret value(s) for safety (pass --no-redact to keep).`
+      );
     }
     console.log(`Output: ${opts.out}`);
+    if (skipped.length > 0) {
+      console.log(`Skipped ${skipped.length} non-code/excluded files:`);
+      for (const s of skipped) console.log(`  - ${s}`);
+    }
+  } else {
+    const groupMap = new Map();
+    for (const file of processedFiles) {
+      const meta = getGroupForFile(file.relPath);
+      if (!groupMap.has(meta.slug)) {
+        groupMap.set(meta.slug, { ...meta, files: [] });
+      }
+      groupMap.get(meta.slug).files.push(file);
+    }
+
+    const sortedGroups = Array.from(groupMap.values()).sort((a, b) => a.order - b.order);
+    const chunks = [];
+    for (const group of sortedGroups) {
+      chunks.push(...splitGroupByMaxLines(group, opts.maxLines));
+    }
+
+    fs.mkdirSync(opts.out, { recursive: true });
+    for (const existing of fs.readdirSync(opts.out, { withFileTypes: true })) {
+      if (existing.isFile() && existing.name.endsWith('.md')) {
+        fs.unlinkSync(path.join(opts.out, existing.name));
+      }
+    }
+
+    const writtenSummaries = [];
+
+    for (const chunk of chunks) {
+      const chunkBody = chunk.files.map((f) => f.section).join('\n\n');
+      const approxTokensDraft = Math.ceil(chunkBody.length / 4);
+      const chunkHeader = [
+        `# Codebase Context: ${projectName} — ${chunk.title}`,
+        '',
+        `- **Generated:** ${generatedAt}`,
+        `- **Files in this part:** ${chunk.files.length}`,
+        `- **Source lines:** ${chunk.lineCount}`,
+        `- **Included files:** ${chunk.files.map((f) => `\`${f.relPath}\``).join(', ')}`,
+        '',
+        '---',
+        '',
+      ].join('\n');
+
+      const chunkOutput = `${chunkHeader}${chunkBody}\n`;
+      const chunkTokens = Math.max(approxTokensDraft, Math.ceil(chunkOutput.length / 4));
+      const chunkPath = path.join(opts.out, chunk.fileName);
+      fs.writeFileSync(chunkPath, chunkOutput, 'utf8');
+
+      writtenSummaries.push({
+        fileName: chunk.fileName,
+        title: chunk.title,
+        fileCount: chunk.files.length,
+        lineCount: chunk.lineCount,
+        approxTokens: chunkTokens,
+      });
+    }
+
+    const tableRows = writtenSummaries.map(
+      (s) =>
+        `| \`${s.fileName}\` | ${s.title} | ${s.fileCount} | ${s.lineCount} | ~${s.approxTokens.toLocaleString()} |`
+    );
+
+    const overviewOutput = [
+      `# Codebase Context Overview: ${projectName}`,
+      '',
+      `- **Generated:** ${generatedAt}`,
+      `- **Included source files:** ${processedFiles.length}`,
+      `- **Total source lines:** ${totalLines}`,
+      `- **Total approx tokens:** ~${totalApproxTokens.toLocaleString()}`,
+      `- **Chunk files:** ${writtenSummaries.length + 1} (including \`00-overview.md\`)`,
+      '',
+      '## Context Files',
+      '',
+      '| File | Section | Source Files | Lines | ~Tokens |',
+      '| --- | --- | ---: | ---: | ---: |',
+      ...tableRows,
+      '',
+      '## Project Structure',
+      '',
+      '```text',
+      tree,
+      '```',
+      '',
+    ].join('\n');
+
+    fs.writeFileSync(path.join(opts.out, '00-overview.md'), overviewOutput, 'utf8');
+
+    console.log(
+      `Exported ${processedFiles.length} files (${totalLines} lines, ~${totalApproxTokens.toLocaleString()} tokens) into ${writtenSummaries.length + 1} markdown files:`
+    );
+    console.log(`  - 00-overview.md (index & project tree)`);
+    for (const s of writtenSummaries) {
+      console.log(
+        `  - ${s.fileName} (${s.fileCount} files, ${s.lineCount} lines, ~${s.approxTokens.toLocaleString()} tokens)`
+      );
+    }
+    if (opts.redact && totalRedactions > 0) {
+      console.log(
+        `Redacted ${totalRedactions} hardcoded secret value(s) for safety (pass --no-redact to keep).`
+      );
+    }
+    console.log(`Output directory: ${opts.out}`);
     if (skipped.length > 0) {
       console.log(`Skipped ${skipped.length} non-code/excluded files:`);
       for (const s of skipped) console.log(`  - ${s}`);
@@ -331,7 +563,7 @@ function main() {
   }
 
   if (opts.clip) {
-    const ok = copyToClipboard(output);
+    const ok = copyToClipboard(combinedOutput);
     console.error(ok ? 'Copied context to clipboard.' : 'Warning: Could not copy to clipboard.');
   }
 }

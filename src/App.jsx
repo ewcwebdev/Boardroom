@@ -350,14 +350,23 @@ export default function App() {
     }, 300);
   };
 
-  const handleSelectCommittee = async (committee) => {
+  const handleSelectCommittee = async (committee, meetingContext = null) => {
     if (isConnecting) return;
     setSessionNotice('');
     setPinEntry('');
     setPinError('');
 
+    const withContext = (obj) =>
+      meetingContext
+        ? {
+            ...obj,
+            initialMeetingId: meetingContext.initialMeetingId || '',
+            initialMeetingTitle: meetingContext.initialMeetingTitle || '',
+          }
+        : obj;
+
     if (committee.requiresPin) {
-      setSelectedCommittee(committee);
+      setSelectedCommittee(withContext(committee));
       setViewState('pin');
       return;
     }
@@ -370,13 +379,13 @@ export default function App() {
         setCommittees((prev) =>
           prev.map((c) => (c.id === committee.id ? { ...c, requiresPin: true } : c))
         );
-        setSelectedCommittee(check.committee || { ...committee, requiresPin: true });
+        setSelectedCommittee(withContext(check.committee || { ...committee, requiresPin: true }));
         setIsConnecting(false);
         setConnectingTarget(null);
         setViewState('pin');
         return;
       }
-      const freshCommittee = check?.committee || committee;
+      const freshCommittee = withContext(check?.committee || committee);
       setSelectedCommittee(freshCommittee);
       launchMeeting(freshCommittee);
     } catch (err) {
@@ -393,9 +402,14 @@ export default function App() {
     try {
       const res = await window.api.kioskVerifyPin(selectedCommittee.id, pinEntry);
       if (res?.verified && res.committee) {
-        setSelectedCommittee(res.committee);
+        const verifiedWithContext = {
+          ...res.committee,
+          initialMeetingId: selectedCommittee.initialMeetingId || '',
+          initialMeetingTitle: selectedCommittee.initialMeetingTitle || '',
+        };
+        setSelectedCommittee(verifiedWithContext);
         setConnectingTarget(res.committee.id);
-        launchMeeting(res.committee);
+        launchMeeting(verifiedWithContext);
       } else {
         setPinError('Incorrect PIN — Please try again');
         setPinEntry('');
@@ -605,7 +619,13 @@ export default function App() {
                       <button
                         key={m.id}
                         disabled={!matchedRoom || isConnecting}
-                        onClick={() => matchedRoom && handleSelectCommittee(matchedRoom)}
+                        onClick={() =>
+                          matchedRoom &&
+                          handleSelectCommittee(matchedRoom, {
+                            initialMeetingId: m.id,
+                            initialMeetingTitle: m.title,
+                          })
+                        }
                         className="px-4 py-2.5 bg-white hover:bg-ewc-blue hover:text-white border border-ewc-blue/30 rounded-xl text-sm font-bold text-ewc-dark shadow-xs transition cursor-pointer shrink-0 flex items-center gap-2 disabled:opacity-50"
                       >
                         <span>
@@ -749,6 +769,8 @@ export default function App() {
                 committeeName={selectedCommittee?.name}
                 meetingId={selectedCommittee?.meetingId}
                 passcode={selectedCommittee?.passcode}
+                initialMeetingId={selectedCommittee?.initialMeetingId || ''}
+                initialMeetingTitle={selectedCommittee?.initialMeetingTitle || ''}
                 isExternal={Boolean(selectedCommittee?.isExternal)}
                 screenRole="touch"
                 kioskConfig={kioskConfig}

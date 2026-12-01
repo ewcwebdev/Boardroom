@@ -99,7 +99,15 @@ function registerRecordingIpcHandlers(ipcMain) {
   });
 
   ipcMain.handle('recording-generate-minutes', async (_event, payload) => {
-    const { recordingId, committeeName, meetingId, speakerLog, remoteAttendees } = payload || {};
+    const {
+      recordingId,
+      committeeName,
+      meetingId,
+      createNew,
+      meetingTitle,
+      speakerLog,
+      remoteAttendees,
+    } = payload || {};
     const rec = activeRecordings.get(recordingId);
     if (!rec || !fs.existsSync(rec.filePath)) {
       throw new Error('Recording file not found on disk.');
@@ -118,7 +126,9 @@ function registerRecordingIpcHandlers(ipcMain) {
 
     const formData = new FormData();
     formData.append('committeeName', String(committeeName || rec.committeeName || 'Committee'));
-    if (meetingId) formData.append('meetingId', String(meetingId));
+    if (meetingId && !createNew) formData.append('meetingId', String(meetingId));
+    if (createNew) formData.append('createNew', 'true');
+    if (meetingTitle) formData.append('meetingTitle', String(meetingTitle));
     formData.append('speakerLog', JSON.stringify(Array.isArray(speakerLog) ? speakerLog : []));
     formData.append(
       'remoteAttendees',
