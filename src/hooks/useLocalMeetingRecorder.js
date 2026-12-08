@@ -26,6 +26,7 @@ export default function useLocalMeetingRecorder({ committeeName, kioskConfigRef 
   const speakerLogRef = useRef([]);
   const seenRemoteAttendeesRef = useRef(new Set());
   const lastSpeakerStampRef = useRef({ speaker: '', sec: -10 });
+  const chunkFlushChainRef = useRef(Promise.resolve());
 
   const updateLocalRecState = useCallback((nextState, extra = {}) => {
     localRecStateRef.current = nextState;
@@ -76,6 +77,7 @@ export default function useLocalMeetingRecorder({ committeeName, kioskConfigRef 
         speakerLogRef.current = [];
         lastSpeakerStampRef.current = { speaker: '', sec: -10 };
         seenRemoteAttendeesRef.current = new Set();
+        chunkFlushChainRef.current = Promise.resolve();
 
         (remoteParticipants || []).forEach((p) => {
           if (p?.displayName) seenRemoteAttendeesRef.current.add(p.displayName);
@@ -138,14 +140,18 @@ export default function useLocalMeetingRecorder({ committeeName, kioskConfigRef 
         });
         mediaRecorderRef.current = recorder;
 
-        recorder.ondataavailable = async (event) => {
+        recorder.ondataavailable = (event) => {
           if (event.data && event.data.size > 0 && localRecIdRef.current) {
-            try {
-              const buf = await event.data.arrayBuffer();
-              await window.api.recordingAppendChunk(localRecIdRef.current, buf);
-            } catch (chunkErr) {
-              console.error('Failed to flush recording chunk:', chunkErr);
-            }
+            const recId = localRecIdRef.current;
+            const blob = event.data;
+            chunkFlushChainRef.current = chunkFlushChainRef.current.then(async () => {
+              try {
+                const buf = await blob.arrayBuffer();
+                await window.api.recordingAppendChunk(recId, buf);
+              } catch (chunkErr) {
+                console.error('Failed to flush recording chunk:', chunkErr);
+              }
+            });
           }
         };
 
@@ -204,7 +210,7 @@ export default function useLocalMeetingRecorder({ committeeName, kioskConfigRef 
     if (!rec) return;
 
     await new Promise((resolve) => {
-      const finish = () => setTimeout(resolve, 350);
+      const finish = () => resolve();
       rec.addEventListener('stop', finish, { once: true });
       try {
         if (rec.state !== 'inactive') rec.stop();
@@ -214,6 +220,7 @@ export default function useLocalMeetingRecorder({ committeeName, kioskConfigRef 
       }
     });
 
+    await chunkFlushChainRef.current;
     cleanupRecorderResources();
     updateLocalRecState('ready', { error: '' });
   }, [cleanupRecorderResources, updateLocalRecState]);
@@ -283,6 +290,11 @@ export default function useLocalMeetingRecorder({ committeeName, kioskConfigRef 
       } catch {}
     }
     cleanupRecorderResources();
+    if (localRecIdRef.current) {
+      const orphanedId = localRecIdRef.current;
+      localRecIdRef.current = '';
+      window.api?.recordingDiscard?.(orphanedId)?.catch?.(() => {});
+    }
   }, [cleanupRecorderResources]);
 
   const getRecordingPayload = useCallback(

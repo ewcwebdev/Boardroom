@@ -21,6 +21,18 @@ let mainWindow = null;
 let tvWindow = null;
 let powerBlockerId = null;
 
+const gotTheLock = app.requestSingleInstanceLock();
+if (!gotTheLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+    }
+  });
+}
+
 function applyConfigPatch(patch = {}) {
   const pub = saveConfigPatch(patch);
   if (mainWindow && !mainWindow.isDestroyed()) {
@@ -207,50 +219,52 @@ function createDualWindows() {
   attachCrashRecovery(tvWindow, 'Wall TV');
 }
 
-app.whenReady().then(() => {
-  powerBlockerId = powerSaveBlocker.start('prevent-display-sleep');
+if (gotTheLock) {
+  app.whenReady().then(() => {
+    powerBlockerId = powerSaveBlocker.start('prevent-display-sleep');
 
-  const ALLOWED_PERMISSIONS = new Set([
-    'media',
-    'mediaKeySystem',
-    'audioCapture',
-    'videoCapture',
-    'display-capture',
-  ]);
+    const ALLOWED_PERMISSIONS = new Set([
+      'media',
+      'mediaKeySystem',
+      'audioCapture',
+      'videoCapture',
+      'display-capture',
+    ]);
 
-  session.defaultSession.setPermissionCheckHandler((_webContents, permission) => {
-    return ALLOWED_PERMISSIONS.has(permission);
+    session.defaultSession.setPermissionCheckHandler((_webContents, permission) => {
+      return ALLOWED_PERMISSIONS.has(permission);
+    });
+
+    session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
+      callback(ALLOWED_PERMISSIONS.has(permission));
+    });
+
+    session.defaultSession.setDisplayMediaRequestHandler((_request, callback) => {
+      desktopCapturer
+        .getSources({ types: ['screen'] })
+        .then((sources) => {
+          if (sources && sources.length > 0) {
+            callback({ video: sources[0], audio: 'loopback' });
+          } else {
+            callback({});
+          }
+        })
+        .catch(() => callback({}));
+    });
+
+    createDualWindows();
+
+    screen.on('display-added', () => setTimeout(positionWindowsToDisplays, 1000));
+    screen.on('display-removed', () => setTimeout(positionWindowsToDisplays, 1000));
+    screen.on('display-metrics-changed', () => setTimeout(positionWindowsToDisplays, 500));
+
+    if (isPackaged) {
+      globalShortcut.register('CommandOrControl+W', () => {});
+      globalShortcut.register('CommandOrControl+R', () => {});
+      globalShortcut.register('F5', () => {});
+    }
   });
-
-  session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
-    callback(ALLOWED_PERMISSIONS.has(permission));
-  });
-
-  session.defaultSession.setDisplayMediaRequestHandler((_request, callback) => {
-    desktopCapturer
-      .getSources({ types: ['screen'] })
-      .then((sources) => {
-        if (sources && sources.length > 0) {
-          callback({ video: sources[0], audio: 'loopback' });
-        } else {
-          callback({});
-        }
-      })
-      .catch(() => callback({}));
-  });
-
-  createDualWindows();
-
-  screen.on('display-added', () => setTimeout(positionWindowsToDisplays, 1000));
-  screen.on('display-removed', () => setTimeout(positionWindowsToDisplays, 1000));
-  screen.on('display-metrics-changed', () => setTimeout(positionWindowsToDisplays, 500));
-
-  if (isPackaged) {
-    globalShortcut.register('CommandOrControl+W', () => {});
-    globalShortcut.register('CommandOrControl+R', () => {});
-    globalShortcut.register('F5', () => {});
-  }
-});
+}
 
 ipcMain.on('start-meeting', (_event, data) => {
   if (tvWindow && !tvWindow.isDestroyed()) {

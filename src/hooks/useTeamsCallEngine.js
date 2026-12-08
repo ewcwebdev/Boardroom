@@ -114,6 +114,15 @@ export default function useTeamsCallEngine({
       }
     };
 
+    const applyConfiguredVolume = () => {
+      const vol = Math.max(0, Math.min(1, Number(kioskConfigRef.current?.volume ?? 85) / 100));
+      document.querySelectorAll('audio, video').forEach((el) => {
+        if (!el.muted && Math.abs(el.volume - vol) > 0.01) {
+          el.volume = vol;
+        }
+      });
+    };
+
     const broadcastState = (newReactionObj = null, errorOverride = '') => {
       if (!isMounted) return;
       const call = callRef.current;
@@ -527,6 +536,7 @@ export default function useTeamsCallEngine({
                     speakerLabel: chosen.name,
                   };
                   window.api?.saveKioskConfig?.({ preferredSpeakerLabel: chosen.name });
+                  setTimeout(applyConfiguredVolume, 400);
                 }
               } else if (action === 'toggle-camera') {
                 const streams = currentCall.localVideoStreams || [];
@@ -589,17 +599,13 @@ export default function useTeamsCallEngine({
             call.remoteParticipants.forEach(trackParticipant);
             broadcastState();
             if (!rosterInterval) {
-              rosterInterval = setInterval(() => broadcastState(), 1000);
+              rosterInterval = setInterval(() => {
+                applyConfiguredVolume();
+                broadcastState();
+              }, 1000);
             }
-            const vol = Math.max(
-              0,
-              Math.min(1, Number(kioskConfigRef.current?.volume ?? 85) / 100)
-            );
-            setTimeout(() => {
-              document.querySelectorAll('audio, video').forEach((el) => {
-                if (!el.muted) el.volume = vol;
-              });
-            }, 800);
+            setTimeout(applyConfiguredVolume, 500);
+            setTimeout(applyConfiguredVolume, 1500);
           } else if (call.state === 'Disconnected') {
             if (!intentionalHangup) {
               const code = call.callEndReason?.code;
@@ -628,6 +634,7 @@ export default function useTeamsCallEngine({
               setPinnedUserId(null);
             }
           });
+          setTimeout(applyConfiguredVolume, 400);
           broadcastState();
         });
 

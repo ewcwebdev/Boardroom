@@ -45,6 +45,7 @@ const TeamsLobby = ({
   screenRole,
   kioskConfig = {},
   onVolumeChange,
+  onRecordingStateChange,
 }) => {
   const tvEngine = useTeamsCallEngine({
     screenRole,
@@ -115,6 +116,12 @@ const TeamsLobby = ({
       setRoomVolume(kioskConfig.volume);
     }
   }, [kioskConfig.volume]);
+
+  useEffect(() => {
+    if (screenRole === 'touch') {
+      onRecordingStateChange?.(localRecState);
+    }
+  }, [screenRole, localRecState, onRecordingStateChange]);
 
   const isPrivacyActive = isLocalMicMuted && !isLocalVideoOn;
   const hasActiveOverrides = isLocalMicMuted || !isLocalVideoOn || isPrivacyActive;

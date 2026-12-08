@@ -70,6 +70,7 @@ export default function ExternalMeetingDrawer({
               </div>
               <input
                 type="text"
+                data-no-qwerty={showTouchNumpad ? 'true' : undefined}
                 className="w-full p-5 border-2 border-slate-200 rounded-2xl text-3xl font-mono text-slate-700 focus:border-ewc-blue focus:outline-none transition-colors shadow-sm bg-white"
                 placeholder="255 123 456 789"
                 value={externalMeetingId}

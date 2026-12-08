@@ -19,6 +19,7 @@ import TvStandbyScreen from './components/tv/TvStandbyScreen';
 import AdminCenterDrawer from './components/touch/AdminCenterDrawer';
 import ExternalMeetingDrawer from './components/touch/ExternalMeetingDrawer';
 import PinKeypadScreen from './components/touch/PinKeypadScreen';
+import TouchKeyboard from './components/touch/TouchKeyboard';
 
 export default function App() {
   const [viewState, setViewState] = useState('grid');
@@ -59,6 +60,8 @@ export default function App() {
   const [isAdminOpen, setIsAdminOpen] = useState(false);
   const [diagnostics, setDiagnostics] = useState(null);
   const [isScanningDevices, setIsScanningDevices] = useState(false);
+  const [activeRecState, setActiveRecState] = useState('idle');
+  const [isEndCallConfirmOpen, setIsEndCallConfirmOpen] = useState(false);
 
   const logoTapRef = useRef({ count: 0, lastTap: 0 });
   const kioskConfigRef = useRef(kioskConfig);
@@ -162,7 +165,19 @@ export default function App() {
 
   const scanTvHardware = useCallback(async () => {
     try {
-      const devices = await navigator.mediaDevices.enumerateDevices();
+      let devices = await navigator.mediaDevices.enumerateDevices();
+      if (devices.length > 0 && devices.every((d) => !d.label)) {
+        try {
+          const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: true });
+          stream.getTracks().forEach((t) => t.stop());
+        } catch {
+          try {
+            const audioStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+            audioStream.getTracks().forEach((t) => t.stop());
+          } catch {}
+        }
+        devices = await navigator.mediaDevices.enumerateDevices();
+      }
       const mics = devices
         .filter((d) => d.kind === 'audioinput')
         .map((d) => ({ deviceId: d.deviceId, label: d.label || 'Unnamed Microphone' }));
@@ -256,6 +271,8 @@ export default function App() {
       setIsScanningDevices(false);
     });
     const unsubRemoteEnd = window.api.onCallEndedRemotely?.((reason) => {
+      setIsEndCallConfirmOpen(false);
+      setActiveRecState('idle');
       setViewState('grid');
       setSelectedCommittee(null);
       loadBootstrap();
@@ -435,11 +452,21 @@ export default function App() {
     });
   };
 
-  const endMeeting = () => {
+  const performEndMeeting = () => {
+    setIsEndCallConfirmOpen(false);
+    setActiveRecState('idle');
     window.api?.endMeeting?.();
     setViewState('grid');
     setSelectedCommittee(null);
     loadBootstrap();
+  };
+
+  const handleEndCallClick = () => {
+    if (['recording', 'paused', 'ready', 'generating'].includes(activeRecState)) {
+      setIsEndCallConfirmOpen(true);
+    } else {
+      performEndMeeting();
+    }
   };
 
   if (isLoading) {
@@ -553,7 +580,7 @@ export default function App() {
 
         {viewState === 'active' && (
           <button
-            onClick={endMeeting}
+            onClick={handleEndCallClick}
             className="w-full py-5 bg-red-600 hover:bg-red-700 text-white rounded-2xl flex flex-col items-center justify-center gap-2 shadow-xl font-black text-xs uppercase tracking-widest transition-all cursor-pointer active:scale-95 border-b-4 border-red-800"
           >
             <PhoneOff className="w-6 h-6" />
@@ -680,7 +707,7 @@ export default function App() {
                       <RefreshCw className="w-5 h-5" /> Retry Now
                     </button>
                     <button
-                      onClick={() => setIsAdminOpen(true)}
+                      onClick={() => setIsAdminPinPromptOpen(true)}
                       className="px-6 py-4 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-lg rounded-2xl flex items-center gap-2 cursor-pointer"
                     >
                       <Sliders className="w-5 h-5" /> Settings
@@ -775,11 +802,51 @@ export default function App() {
                 screenRole="touch"
                 kioskConfig={kioskConfig}
                 onVolumeChange={handleVolumeChange}
+                onRecordingStateChange={setActiveRecState}
               />
             </motion.div>
           )}
         </AnimatePresence>
       </div>
+
+      {isEndCallConfirmOpen && (
+        <div className="absolute inset-0 bg-black/60 backdrop-blur-sm z-[250] flex items-center justify-center p-6">
+          <div className="bg-white border border-slate-200 rounded-3xl p-8 w-full max-w-lg shadow-2xl space-y-5">
+            <div className="flex items-center gap-4">
+              <div className="p-3.5 bg-amber-100 text-amber-700 rounded-2xl shrink-0">
+                <AlertTriangle className="w-7 h-7" />
+              </div>
+              <div>
+                <h3 className="text-2xl font-black text-slate-900">Unsaved Meeting Recording</h3>
+                <p className="text-sm text-slate-600 mt-1">
+                  {activeRecState === 'generating'
+                    ? 'AI Draft Minutes are currently uploading and generating.'
+                    : 'You have an active or unsaved meeting recording.'}{' '}
+                  Ending the call now will discard it.
+                </p>
+              </div>
+            </div>
+            <div className="flex gap-3 pt-2">
+              <button
+                type="button"
+                onClick={() => setIsEndCallConfirmOpen(false)}
+                className="flex-1 h-14 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-black text-base cursor-pointer"
+              >
+                Stay in Call
+              </button>
+              <button
+                type="button"
+                onClick={performEndMeeting}
+                className="flex-1 h-14 rounded-2xl bg-red-600 hover:bg-red-700 text-white font-black text-base shadow-md cursor-pointer"
+              >
+                End Call &amp; Discard
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <TouchKeyboard />
     </div>
   );
 }
