@@ -3,8 +3,9 @@
   Automates Windows 10/11 Full-Shell-Replacement setup for the EWC Boardroom Kiosk.
 
 .DESCRIPTION
-  - Installs EWC Boardroom if not already installed (looks for "EWC Boardroom Setup *.exe").
   - Creates a dedicated Standard (non-admin) local user account ("BoardroomKiosk").
+  - Installs EWC Boardroom per-user under BoardroomKiosk's %LOCALAPPDATA%\Programs so
+    silent auto-updates via GitHub Releases run without Windows UAC prompts.
   - Configures per-user Shell Replacement so BoardroomKiosk launches ONLY EWC Boardroom,
     while Admin and other user accounts continue to load the normal Windows desktop (explorer.exe).
   - Enables Auto-Sign-In for BoardroomKiosk (uses Autologon64.exe if present, else Winlogon).
@@ -18,7 +19,7 @@
 [CmdletBinding()]
 param(
   [string]$KioskUser = 'BoardroomKiosk',
-  [string]$AppExePath = 'C:\Program Files\EWC Boardroom\EWC Boardroom.exe'
+  [string]$AppExePath = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -123,6 +124,28 @@ public static class EwcUserEnv {
   return $profilePath
 }
 
+function Resolve-PerUserAppExe {
+  param(
+    [Parameter(Mandatory)][string]$KioskProfilePath,
+    [string]$ExplicitExePath = ''
+  )
+
+  if ($ExplicitExePath -and (Test-Path -LiteralPath $ExplicitExePath)) {
+    return $ExplicitExePath
+  }
+
+  $candidates = @(
+    (Join-Path $KioskProfilePath 'AppData\Local\Programs\ewc-boardroom\EWC Boardroom.exe'),
+    (Join-Path $KioskProfilePath 'AppData\Local\Programs\EWC Boardroom\EWC Boardroom.exe')
+  )
+  foreach ($candidate in $candidates) {
+    if (Test-Path -LiteralPath $candidate) {
+      return $candidate
+    }
+  }
+  return ''
+}
+
 Write-Host ''
 Write-Host '============================================================' -ForegroundColor Cyan
 Write-Host '  EWC Boardroom Kiosk - Full Shell Replacement Setup' -ForegroundColor Cyan
@@ -139,56 +162,7 @@ if ($env:USERNAME -ieq $KioskUser) {
   exit 1
 }
 
-# 1. Verify or install EWC Boardroom
-if (-not (Test-Path -LiteralPath $AppExePath)) {
-  Write-Host "EWC Boardroom executable not found at: $AppExePath" -ForegroundColor Yellow
-  $searchDirs = @(
-    $PSScriptRoot,
-    (Split-Path -Parent $PSScriptRoot),
-    (Join-Path (Split-Path -Parent $PSScriptRoot) 'release')
-  ) | Select-Object -Unique
-
-  $installer = $null
-  foreach ($dir in $searchDirs) {
-    if (Test-Path -LiteralPath $dir) {
-      $found = Get-ChildItem -Path $dir -Filter 'EWC Boardroom Setup *.exe' -File -ErrorAction SilentlyContinue |
-        Sort-Object LastWriteTime -Descending |
-        Select-Object -First 1
-      if ($found) {
-        $installer = $found.FullName
-        break
-      }
-    }
-  }
-
-  if (-not $installer) {
-    Write-Host 'ERROR: Could not find "EWC Boardroom Setup *.exe". Install EWC Boardroom first or place the installer next to this script.' -ForegroundColor Red
-    exit 1
-  }
-
-  Write-Host "Found installer: $installer" -ForegroundColor Green
-  $installChoice = Read-Host 'Install EWC Boardroom silently now? (Y/N) [Y]'
-  if ([string]::IsNullOrWhiteSpace($installChoice) -or $installChoice -match '^(y|yes)$') {
-    Write-Host 'Running silent installer (/S)...' -ForegroundColor Cyan
-    $proc = Start-Process -FilePath $installer -ArgumentList '/S' -Wait -PassThru
-    if ($proc.ExitCode -ne 0) {
-      Write-Host "ERROR: Installer exited with code $($proc.ExitCode)." -ForegroundColor Red
-      exit 1
-    }
-  } else {
-    Write-Host 'Setup cancelled. Install EWC Boardroom and re-run this script.' -ForegroundColor Yellow
-    exit 1
-  }
-
-  if (-not (Test-Path -LiteralPath $AppExePath)) {
-    Write-Host "ERROR: Expected executable still not found at $AppExePath after installation." -ForegroundColor Red
-    exit 1
-  }
-}
-Write-Host "[OK] Found EWC Boardroom at: $AppExePath" -ForegroundColor Green
-
-# 2. Prompt for BoardroomKiosk password & custom 4-digit Admin PIN
-Write-Host ''
+# 1. Prompt for BoardroomKiosk password & custom 4-digit Admin PIN
 while ($true) {
   $secPwd1 = Read-Host "Enter a password for local kiosk user '$KioskUser' (min 4 chars)" -AsSecureString
   $bstr1 = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secPwd1)
@@ -226,7 +200,7 @@ while ($true) {
   Write-Host 'Admin PIN must be exactly 4 digits (0-9).' -ForegroundColor Yellow
 }
 
-# 3. Create or update local Standard account "BoardroomKiosk"
+# 2. Create or update local Standard account "BoardroomKiosk" & initialize profile
 Write-Host ''
 Write-Host "Configuring local Standard account '$KioskUser'..." -ForegroundColor Cyan
 $existingUser = Get-LocalUser -Name $KioskUser -ErrorAction SilentlyContinue
@@ -241,7 +215,6 @@ if (-not $existingUser) {
   Write-Host "[OK] Created local Standard user '$KioskUser'." -ForegroundColor Green
 } else {
   Set-LocalUser -Name $KioskUser -Password $secPwd1 -PasswordNeverExpires $true -UserMayNotChangePassword $true
-  # Ensure it is in Users and NOT in Administrators
   Add-LocalGroupMember -Group 'Users' -Member $KioskUser -ErrorAction SilentlyContinue
   $isInAdmins = (Get-LocalGroupMember -Group 'Administrators' -ErrorAction SilentlyContinue |
     Where-Object { $_.Name -like "*\$KioskUser" -or $_.Name -eq $KioskUser })
@@ -255,6 +228,69 @@ if (-not $existingUser) {
 $kioskSid = (New-Object System.Security.Principal.NTAccount($KioskUser)).Translate([System.Security.Principal.SecurityIdentifier]).Value
 $kioskProfilePath = Ensure-ProfileInitialized -SidString $kioskSid -Username $KioskUser
 Write-Host "[OK] Profile ready at: $kioskProfilePath" -ForegroundColor Green
+
+# 3. Verify or install EWC Boardroom per-user under BoardroomKiosk (for UAC-free silent auto-updates)
+$resolvedExe = Resolve-PerUserAppExe -KioskProfilePath $kioskProfilePath -ExplicitExePath $AppExePath
+if (-not $resolvedExe) {
+  $searchDirs = @(
+    $PSScriptRoot,
+    (Split-Path -Parent $PSScriptRoot),
+    (Join-Path (Split-Path -Parent $PSScriptRoot) 'release')
+  ) | Select-Object -Unique
+
+  $installer = $null
+  foreach ($dir in $searchDirs) {
+    if (Test-Path -LiteralPath $dir) {
+      $found = Get-ChildItem -Path $dir -Filter 'EWC Boardroom Setup *.exe' -File -ErrorAction SilentlyContinue |
+        Sort-Object LastWriteTime -Descending |
+        Select-Object -First 1
+      if ($found) {
+        $installer = $found.FullName
+        break
+      }
+    }
+  }
+
+  if (-not $installer) {
+    Write-Host 'ERROR: Could not find "EWC Boardroom Setup *.exe" or an installed per-user EWC Boardroom.exe.' -ForegroundColor Red
+    exit 1
+  }
+
+  Write-Host "Found installer: $installer" -ForegroundColor Green
+  $installChoice = Read-Host "Install EWC Boardroom silently under '$KioskUser' now? (Y/N) [Y]"
+  if ([string]::IsNullOrWhiteSpace($installChoice) -or $installChoice -match '^(y|yes)$') {
+    $publicDownloads = 'C:\Users\Public\Downloads'
+    if (-not (Test-Path -LiteralPath $publicDownloads)) {
+      New-Item -Path $publicDownloads -ItemType Directory -Force | Out-Null
+    }
+    $tempInstaller = Join-Path $publicDownloads 'EWC-Boardroom-Setup.exe'
+    Copy-Item -LiteralPath $installer -Destination $tempInstaller -Force
+
+    try {
+      Write-Host "Running silent per-user installer as '$KioskUser'..." -ForegroundColor Cyan
+      $kioskCred = New-Object System.Management.Automation.PSCredential("$env:COMPUTERNAME\$KioskUser", $secPwd1)
+      $proc = Start-Process -FilePath $tempInstaller -ArgumentList '/S' -Credential $kioskCred -WorkingDirectory $publicDownloads -Wait -PassThru
+      if ($proc.ExitCode -ne 0) {
+        Write-Host "ERROR: Installer exited with code $($proc.ExitCode)." -ForegroundColor Red
+        exit 1
+      }
+    }
+    finally {
+      Remove-Item -LiteralPath $tempInstaller -Force -ErrorAction SilentlyContinue
+    }
+  } else {
+    Write-Host 'Setup cancelled. Install EWC Boardroom and re-run this script.' -ForegroundColor Yellow
+    exit 1
+  }
+
+  $resolvedExe = Resolve-PerUserAppExe -KioskProfilePath $kioskProfilePath -ExplicitExePath $AppExePath
+  if (-not $resolvedExe) {
+    Write-Host "ERROR: EWC Boardroom.exe not found inside $kioskProfilePath\AppData\Local\Programs after installation." -ForegroundColor Red
+    exit 1
+  }
+}
+$AppExePath = $resolvedExe
+Write-Host "[OK] Found EWC Boardroom at: $AppExePath" -ForegroundColor Green
 
 # 4. Safety-first Per-User Shell Replacement
 Write-Host 'Configuring per-user Shell Replacement (Admin keeps explorer.exe)...' -ForegroundColor Cyan
@@ -325,8 +361,8 @@ Ensure-RegistryPath -Path $iniMapPath
 Set-ItemProperty -LiteralPath $iniMapPath -Name 'Shell' -Value 'USR:Software\Microsoft\Windows NT\CurrentVersion\Winlogon' -Type String
 Write-Host "[OK] Per-user Shell configured for '$KioskUser' -> $kioskShellCmd" -ForegroundColor Green
 
-# 5. Pre-seed kiosk-config.json inside BoardroomKiosk's Roaming AppData
-$kioskAppDataDir = Join-Path $kioskProfilePath 'AppData\Roaming\ewc-boardroom'
+# 5. Pre-seed kiosk-config.json inside BoardroomKiosk's packaged userData folder ("EWC Boardroom")
+$kioskAppDataDir = Join-Path $kioskProfilePath 'AppData\Roaming\EWC Boardroom'
 $kioskConfigFile = Join-Path $kioskAppDataDir 'kiosk-config.json'
 if (-not (Test-Path -LiteralPath $kioskAppDataDir)) {
   New-Item -Path $kioskAppDataDir -ItemType Directory -Force | Out-Null

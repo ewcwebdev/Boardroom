@@ -11,6 +11,7 @@ const {
 const path = require('path');
 const { loadRawConfig, getPublicConfig, saveConfigPatch } = require('./kioskConfig');
 const { callToolboxBackend, registerRecordingIpcHandlers } = require('./kioskApi');
+const { initKioskUpdater } = require('./kioskUpdater');
 
 app.commandLine.appendSwitch('disable-background-timer-throttling');
 app.commandLine.appendSwitch('use-fake-ui-for-media-stream');
@@ -46,6 +47,7 @@ function applyConfigPatch(patch = {}) {
 }
 
 registerRecordingIpcHandlers(ipcMain);
+const updater = initKioskUpdater({ ipcMain, getMainWindow: () => mainWindow });
 
 // --- IPC HANDLERS: CONFIG, BACKEND & ATTENDANCE ---
 ipcMain.handle('get-kiosk-config', () => getPublicConfig());
@@ -267,18 +269,21 @@ if (gotTheLock) {
 }
 
 ipcMain.on('start-meeting', (_event, data) => {
+  updater.setMeetingActive(true);
   if (tvWindow && !tvWindow.isDestroyed()) {
     tvWindow.webContents.send('onMeetingStarted', data.committee || data);
   }
 });
 
 ipcMain.on('end-meeting', () => {
+  updater.setMeetingActive(false);
   if (tvWindow && !tvWindow.isDestroyed()) {
     tvWindow.webContents.send('onMeetingEnded');
   }
 });
 
 ipcMain.on('call-ended-remotely', (_event, reason) => {
+  updater.setMeetingActive(false);
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('onCallEndedRemotely', reason);
   }

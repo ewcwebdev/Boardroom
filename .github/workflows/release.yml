@@ -1,0 +1,59 @@
+name: Build and Release Windows Kiosk
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Check package version against GitHub Releases
+        id: version_check
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $pkg = Get-Content -Raw -Path package.json | ConvertFrom-Json
+          $ver = $pkg.version
+          $tag = "v$ver"
+          Write-Output "version=$ver" >> $env:GITHUB_OUTPUT
+          Write-Output "tag=$tag" >> $env:GITHUB_OUTPUT
+
+          $null = gh release view $tag 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            Write-Output "exists=true" >> $env:GITHUB_OUTPUT
+            Write-Host "Release $tag already exists — bump package.json version to publish a new kiosk update."
+          } else {
+            Write-Output "exists=false" >> $env:GITHUB_OUTPUT
+            Write-Host "Release $tag does not exist yet — will build and publish."
+          }
+
+      - name: Install dependencies
+        if: steps.version_check.outputs.exists == 'false' || github.event_name == 'workflow_dispatch'
+        run: npm ci
+
+      - name: Build Vite bundle
+        if: steps.version_check.outputs.exists == 'false' || github.event_name == 'workflow_dispatch'
+        run: npm run build
+
+      - name: Package and Publish Windows Installer
+        if: steps.version_check.outputs.exists == 'false' || github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: npx electron-builder --win --publish always

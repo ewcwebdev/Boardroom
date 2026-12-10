@@ -35,6 +35,14 @@ export default function AdminCenterDrawer({
   const [configApiUrlDraft, setConfigApiUrlDraft] = useState(kioskConfig?.apiBaseUrl || '');
   const [configKeyDraft, setConfigKeyDraft] = useState('');
   const [savingBackendConfig, setSavingBackendConfig] = useState(false);
+  const [updateStatus, setUpdateStatus] = useState({
+    status: 'idle',
+    currentVersion: kioskConfig?.appVersion || '1.0.0',
+    availableVersion: '',
+    percent: 0,
+    message: '',
+    checkedAt: '',
+  });
 
   useEffect(() => {
     if (isPinPromptOpen) {
@@ -46,6 +54,16 @@ export default function AdminCenterDrawer({
   useEffect(() => {
     setConfigApiUrlDraft(kioskConfig?.apiBaseUrl || '');
   }, [kioskConfig?.apiBaseUrl]);
+
+  useEffect(() => {
+    window.api?.getUpdateStatus?.().then((st) => {
+      if (st) setUpdateStatus(st);
+    });
+    const unsub = window.api?.onUpdateStatus?.((st) => {
+      if (st) setUpdateStatus(st);
+    });
+    return () => unsub?.();
+  }, []);
 
   const handleSaveBackendSettings = async () => {
     setSavingBackendConfig(true);
@@ -311,6 +329,61 @@ export default function AdminCenterDrawer({
                     <Save className="w-4 h-4" />
                     {savingBackendConfig ? 'Saving & Reconnecting...' : 'Save & Reconnect'}
                   </button>
+                </div>
+
+                <div className="bg-slate-950 border border-slate-800 rounded-2xl p-4 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <h4 className="text-xs font-bold uppercase tracking-wider text-slate-400 flex items-center gap-2">
+                      <RefreshCw
+                        className={`w-4 h-4 text-emerald-400 ${
+                          updateStatus.status === 'checking' || updateStatus.status === 'downloading'
+                            ? 'animate-spin'
+                            : ''
+                        }`}
+                      />
+                      Software Updates
+                    </h4>
+                    <span className="text-xs font-mono font-bold text-ewc-mint">
+                      v{updateStatus.currentVersion || kioskConfig?.appVersion || '1.0.0'}
+                    </span>
+                  </div>
+
+                  {updateStatus.message && (
+                    <p className="text-xs text-slate-300 bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 break-words">
+                      {updateStatus.message}
+                    </p>
+                  )}
+
+                  {updateStatus.status === 'downloading' && (
+                    <div className="w-full h-2 bg-slate-800 rounded-full overflow-hidden">
+                      <div
+                        className="h-full bg-ewc-mint transition-all duration-300"
+                        style={{ width: `${Math.max(5, updateStatus.percent || 0)}%` }}
+                      />
+                    </div>
+                  )}
+
+                  <div className="flex gap-2">
+                    <button
+                      onClick={() => window.api?.checkForUpdates?.()}
+                      disabled={
+                        updateStatus.status === 'checking' || updateStatus.status === 'downloading'
+                      }
+                      className="flex-1 py-2.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 font-bold text-xs uppercase tracking-wider rounded-xl flex items-center justify-center gap-2 cursor-pointer transition disabled:opacity-50"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      {updateStatus.status === 'checking' ? 'Checking...' : 'Check for Updates'}
+                    </button>
+
+                    {updateStatus.status === 'downloaded' && (
+                      <button
+                        onClick={() => window.api?.installUpdateNow?.()}
+                        className="flex-1 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs uppercase tracking-wider rounded-xl cursor-pointer transition"
+                      >
+                        Install &amp; Restart Now
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
             </div>

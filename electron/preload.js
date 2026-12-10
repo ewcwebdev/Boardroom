@@ -15,6 +15,11 @@ contextBridge.exposeInMainWorld('api', {
   swapDisplays: () => ipcRenderer.invoke('swap-displays'),
   setUiZoom: (zoomFactor) => ipcRenderer.send('set-ui-zoom', zoomFactor),
 
+  // --- AUTO-UPDATES ---
+  getUpdateStatus: () => ipcRenderer.invoke('get-update-status'),
+  checkForUpdates: () => ipcRenderer.invoke('check-for-updates'),
+  installUpdateNow: () => ipcRenderer.invoke('install-update-now'),
+
   // --- SECURE BACKEND PROXY CALLS ---
   kioskBootstrap: () => ipcRenderer.invoke('kiosk-bootstrap'),
   kioskCheckRoom: (committeeId) => ipcRenderer.invoke('kiosk-check-room', { committeeId }),
@@ -65,4 +70,5 @@ contextBridge.exposeInMainWorld('api', {
   onDiagnosticsRequested: (callback) => onChannel('onDiagnosticsRequested', callback),
   onDiagnosticsReceived: (callback) => onChannel('onDiagnosticsReceived', callback),
   onConfigUpdated: (callback) => onChannel('onConfigUpdated', callback),
+  onUpdateStatus: (callback) => onChannel('onUpdateStatus', callback),
 });
