@@ -45,6 +45,16 @@ contextBridge.exposeInMainWorld('api', {
     ipcRenderer.invoke('recording-discard', { recordingId }),
   recordingGenerateMinutes: (payload) =>
     ipcRenderer.invoke('recording-generate-minutes', payload),
+  recordingSaveVaultOnly: (payload) =>
+    ipcRenderer.invoke('recording-save-vault-only', payload),
+  recordingKeepLocal: (recordingId) =>
+    ipcRenderer.invoke('recording-keep-local', { recordingId }),
+  recordingExportLocal: (payload) =>
+    ipcRenderer.invoke('recording-export-local', payload),
+  recordingListLocal: () => ipcRenderer.invoke('recording-list-local'),
+  recordingDeleteLocal: (fileName) =>
+    ipcRenderer.invoke('recording-delete-local', { fileName }),
+  recordingPurgeAllLocal: () => ipcRenderer.invoke('recording-purge-all-local'),
 
   // --- ACTIONS: REACT TO ELECTRON ---
   startMeeting: (data) => ipcRenderer.send('start-meeting', data),

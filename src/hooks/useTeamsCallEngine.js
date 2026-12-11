@@ -465,6 +465,20 @@ export default function useTeamsCallEngine({
               broadcastState();
               return;
             }
+            if (action === 'save-vault-only') {
+              await recorder.actions.saveVaultOnly(data, () => broadcastState());
+              broadcastState();
+              return;
+            }
+            if (action === 'keep-recording-local') {
+              await recorder.actions.keepLocal();
+              broadcastState();
+              return;
+            }
+            if (action === 'export-recording-local') {
+              await recorder.actions.exportLocal();
+              return;
+            }
             if (action === 'dismiss-ai-modal') {
               recorder.actions.dismissAiModal();
               broadcastState();

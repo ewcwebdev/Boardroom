@@ -233,25 +233,40 @@ export default function useLocalMeetingRecorder({ committeeName, kioskConfigRef 
     updateLocalRecState('idle', { seconds: 0, mode: '', result: null, error: '' });
   }, [updateLocalRecState]);
 
+  const buildUploadPayload = useCallback(
+    ({ meetingId, createNew, meetingTitle, checkedInNames } = {}) => {
+      const extraNames = Array.isArray(checkedInNames) ? checkedInNames : [];
+      const mergedAttendees = Array.from(
+        new Set([...Array.from(seenRemoteAttendeesRef.current), ...extraNames])
+      );
+      return {
+        recordingId: localRecIdRef.current,
+        committeeName: committeeNameRef.current || 'Committee',
+        meetingId: createNew ? '' : meetingId || '',
+        createNew: Boolean(createNew),
+        meetingTitle: meetingTitle || '',
+        speakerLog: speakerLogRef.current,
+        remoteAttendees: mergedAttendees,
+      };
+    },
+    []
+  );
+
   const generateMinutes = useCallback(
-    async ({ meetingId, createNew, meetingTitle, checkedInNames } = {}, onBeforeUpload) => {
+    async (opts = {}, onBeforeUpload) => {
       if (!localRecIdRef.current) return;
       updateLocalRecState('generating', { error: '', result: null });
       onBeforeUpload?.();
       try {
-        const extraNames = Array.isArray(checkedInNames) ? checkedInNames : [];
-        const mergedAttendees = Array.from(
-          new Set([...Array.from(seenRemoteAttendeesRef.current), ...extraNames])
-        );
-        const res = await window.api.recordingGenerateMinutes({
-          recordingId: localRecIdRef.current,
-          committeeName: committeeNameRef.current || 'Committee',
-          meetingId: createNew ? '' : meetingId || '',
-          createNew: Boolean(createNew),
-          meetingTitle: meetingTitle || '',
-          speakerLog: speakerLogRef.current,
-          remoteAttendees: mergedAttendees,
-        });
+        const res = await window.api.recordingGenerateMinutes(buildUploadPayload(opts));
+        if (res && res.vaultSaved && !res.success) {
+          localRecIdRef.current = '';
+          updateLocalRecState('vault_saved', {
+            result: res,
+            error: res.error || 'AI minutes generation timed out or failed.',
+          });
+          return;
+        }
         localRecIdRef.current = '';
         updateLocalRecState('done', { result: res, error: '' });
       } catch (genErr) {
@@ -259,8 +274,38 @@ export default function useLocalMeetingRecorder({ committeeName, kioskConfigRef 
         updateLocalRecState('error', { error: msg });
       }
     },
-    [updateLocalRecState]
+    [buildUploadPayload, updateLocalRecState]
   );
+
+  const saveVaultOnly = useCallback(
+    async (opts = {}, onBeforeUpload) => {
+      if (!localRecIdRef.current) return;
+      updateLocalRecState('generating', { error: '', result: null });
+      onBeforeUpload?.();
+      try {
+        const res = await window.api.recordingSaveVaultOnly(buildUploadPayload(opts));
+        localRecIdRef.current = '';
+        updateLocalRecState('vault_saved', { result: res, error: '' });
+      } catch (saveErr) {
+        const msg = cleanIpcErrorMessage(saveErr) || 'Could not upload audio to SharePoint Vault.';
+        updateLocalRecState('error', { error: msg });
+      }
+    },
+    [buildUploadPayload, updateLocalRecState]
+  );
+
+  const keepLocal = useCallback(async () => {
+    if (localRecIdRef.current) {
+      await window.api?.recordingKeepLocal?.(localRecIdRef.current);
+      localRecIdRef.current = '';
+    }
+    updateLocalRecState('idle', { seconds: 0, mode: '', result: null, error: '' });
+  }, [updateLocalRecState]);
+
+  const exportLocal = useCallback(async () => {
+    if (!localRecIdRef.current) return { exported: false };
+    return await window.api.recordingExportLocal({ recordingId: localRecIdRef.current });
+  }, []);
 
   const dismissAiModal = useCallback(() => {
     updateLocalRecState('idle', { seconds: 0, mode: '', result: null, error: '' });
@@ -293,7 +338,8 @@ export default function useLocalMeetingRecorder({ committeeName, kioskConfigRef 
     if (localRecIdRef.current) {
       const orphanedId = localRecIdRef.current;
       localRecIdRef.current = '';
-      window.api?.recordingDiscard?.(orphanedId)?.catch?.(() => {});
+      // Preserve un-uploaded recording on disk so it can be recovered/uploaded from System Admin Center
+      window.api?.recordingKeepLocal?.(orphanedId)?.catch?.(() => {});
     }
   }, [cleanupRecorderResources]);
 
@@ -318,6 +364,9 @@ export default function useLocalMeetingRecorder({ committeeName, kioskConfigRef 
       stopRecording,
       discardRecording,
       generateMinutes,
+      saveVaultOnly,
+      keepLocal,
+      exportLocal,
       dismissAiModal,
       recordSpeakerActivity,
       registerRemoteAttendee,
@@ -332,6 +381,9 @@ export default function useLocalMeetingRecorder({ committeeName, kioskConfigRef 
       stopRecording,
       discardRecording,
       generateMinutes,
+      saveVaultOnly,
+      keepLocal,
+      exportLocal,
       dismissAiModal,
       recordSpeakerActivity,
       registerRemoteAttendee,

@@ -316,7 +316,11 @@ const TeamsLobby = ({
     window.api?.triggerCallAction?.(action, targetId);
   }, []);
 
-  const handleTriggerGenerateMinutes = ({ createNew, meetingId: targetId, meetingTitle }) => {
+  const buildRecorderTargetPayload = ({
+    createNew,
+    meetingId: targetId,
+    meetingTitle,
+  }) => {
     const checkedInNames = [
       ...committeeRoster
         .filter((m) => attendanceMap[m.entraId] === 'P')
@@ -325,12 +329,20 @@ const TeamsLobby = ({
         .filter((g) => attendanceMap[g.id] === 'P')
         .map((g) => g.name),
     ];
-    runAction('generate-ai-minutes', {
+    return {
       meetingId: createNew ? '' : targetId,
       createNew: Boolean(createNew),
       meetingTitle: meetingTitle || '',
       checkedInNames,
-    });
+    };
+  };
+
+  const handleTriggerGenerateMinutes = (targetArgs) => {
+    runAction('generate-ai-minutes', buildRecorderTargetPayload(targetArgs));
+  };
+
+  const handleTriggerSaveVaultOnly = (targetArgs) => {
+    runAction('save-vault-only', buildRecorderTargetPayload(targetArgs));
   };
 
   const handleNotifyCommitteeChat = async () => {
@@ -883,6 +895,9 @@ const TeamsLobby = ({
         suggestedNewTitle={suggestedNewTitle}
         onDiscard={() => runAction('discard-recording')}
         onGenerate={handleTriggerGenerateMinutes}
+        onSaveVaultOnly={handleTriggerSaveVaultOnly}
+        onKeepLocal={() => runAction('keep-recording-local')}
+        onExportLocal={() => runAction('export-recording-local')}
         onDismiss={() => runAction('dismiss-ai-modal')}
       />
 

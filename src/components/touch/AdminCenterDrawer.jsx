@@ -1,5 +1,8 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
+  CloudUpload,
+  Download,
+  HardDrive,
   LogOut,
   Mic,
   Monitor,
@@ -9,6 +12,7 @@ import {
   Save,
   Settings,
   Sliders,
+  Trash2,
   Video,
   Volume2,
   X,
@@ -37,12 +41,110 @@ export default function AdminCenterDrawer({
   const [savingBackendConfig, setSavingBackendConfig] = useState(false);
   const [updateStatus, setUpdateStatus] = useState({
     status: 'idle',
-    currentVersion: kioskConfig?.appVersion || '1.0.0',
+    currentVersion: kioskConfig?.appVersion || '1.0.1',
     availableVersion: '',
     percent: 0,
     message: '',
     checkedAt: '',
   });
+  const [localRecordings, setLocalRecordings] = useState([]);
+  const [loadingRecordings, setLoadingRecordings] = useState(false);
+  const [recordingActionId, setRecordingActionId] = useState('');
+  const [recordingNotice, setRecordingNotice] = useState('');
+  const [confirmPurgeAll, setConfirmPurgeAll] = useState(false);
+
+  const refreshLocalRecordings = useCallback(async () => {
+    if (!window.api?.recordingListLocal) return;
+    setLoadingRecordings(true);
+    try {
+      const list = await window.api.recordingListLocal();
+      setLocalRecordings(Array.isArray(list) ? list : []);
+    } catch {
+      setLocalRecordings([]);
+    } finally {
+      setLoadingRecordings(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (isOpen) {
+      setConfirmPurgeAll(false);
+      setRecordingNotice('');
+      refreshLocalRecordings();
+    }
+  }, [isOpen, refreshLocalRecordings]);
+
+  const handleUploadLocalRecording = async (rec) => {
+    setRecordingActionId(`upload:${rec.fileName}`);
+    setRecordingNotice('');
+    try {
+      await window.api.recordingSaveVaultOnly({
+        fileName: rec.fileName,
+        committeeName: rec.committeeName,
+      });
+      setRecordingNotice(
+        `Uploaded "${rec.committeeName}" to SharePoint Vault and cleared local copy.`
+      );
+      await refreshLocalRecordings();
+    } catch (err) {
+      const msg = String(err?.message || err || 'Upload failed.')
+        .replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/i, '')
+        .trim();
+      setRecordingNotice(`Upload failed: ${msg}`);
+    } finally {
+      setRecordingActionId('');
+    }
+  };
+
+  const handleExportLocalRecording = async (rec) => {
+    setRecordingActionId(`export:${rec.fileName}`);
+    setRecordingNotice('');
+    try {
+      const res = await window.api.recordingExportLocal({ fileName: rec.fileName });
+      if (res?.exported && res?.savedPath) {
+        setRecordingNotice(`Exported copy to ${res.savedPath}`);
+      }
+    } catch (err) {
+      setRecordingNotice(err?.message || 'Could not export recording.');
+    } finally {
+      setRecordingActionId('');
+    }
+  };
+
+  const handleDeleteLocalRecording = async (rec) => {
+    setRecordingActionId(`delete:${rec.fileName}`);
+    setRecordingNotice('');
+    try {
+      await window.api.recordingDeleteLocal(rec.fileName);
+      setRecordingNotice(`Deleted local recording "${rec.fileName}".`);
+      await refreshLocalRecordings();
+    } catch (err) {
+      setRecordingNotice(err?.message || 'Could not delete local recording.');
+    } finally {
+      setRecordingActionId('');
+    }
+  };
+
+  const handlePurgeAllLocalRecordings = async () => {
+    if (!confirmPurgeAll) {
+      setConfirmPurgeAll(true);
+      return;
+    }
+    setConfirmPurgeAll(false);
+    setRecordingActionId('purge_all');
+    setRecordingNotice('');
+    try {
+      const res = await window.api.recordingPurgeAllLocal();
+      setRecordingNotice(
+        `Purged ${res?.deletedCount ?? 0} local recording(s) from this kiosk PC.`
+      );
+      await refreshLocalRecordings();
+    } catch (err) {
+      setRecordingNotice(err?.message || 'Failed to purge local recordings.');
+    } finally {
+      setRecordingActionId('');
+    }
+  };
 
   useEffect(() => {
     if (isPinPromptOpen) {
@@ -384,6 +486,124 @@ export default function AdminCenterDrawer({
                       </button>
                     )}
                   </div>
+                </div>
+
+                {/* LOCAL RECORDINGS MANAGER (PIN-PROTECTED, 7-DAY AUTO-PURGE) */}
+                <div className="bg-slate-950 border border-slate-800 rounded-2xl p-4 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <h4 className="text-xs font-bold uppercase tracking-wider text-slate-400 flex items-center gap-2">
+                      <HardDrive className="w-4 h-4 text-amber-400" />
+                      Local Recordings (7-Day Auto-Purge)
+                    </h4>
+                    <div className="flex items-center gap-2">
+                      <span className="text-[11px] font-mono text-slate-400">
+                        {localRecordings.length} file{localRecordings.length === 1 ? '' : 's'} (
+                        {(
+                          localRecordings.reduce((acc, r) => acc + (r.sizeBytes || 0), 0) /
+                          (1024 * 1024)
+                        ).toFixed(1)}{' '}
+                        MB)
+                      </span>
+                      <button
+                        onClick={refreshLocalRecordings}
+                        disabled={loadingRecordings}
+                        className="p-1.5 bg-slate-800 hover:bg-slate-700 rounded-lg text-slate-300 cursor-pointer disabled:opacity-50"
+                        title="Refresh local recordings"
+                      >
+                        <RefreshCw
+                          className={`w-3.5 h-3.5 ${loadingRecordings ? 'animate-spin' : ''}`}
+                        />
+                      </button>
+                    </div>
+                  </div>
+
+                  <p className="text-[11px] text-slate-400 leading-relaxed">
+                    Uploaded recordings are deleted from this SSD automatically. Any kept or failed
+                    recordings stay here for up to 7 days so you can upload or wipe them cleanly.
+                  </p>
+
+                  {recordingNotice && (
+                    <p className="text-xs text-slate-200 bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 break-words">
+                      {recordingNotice}
+                    </p>
+                  )}
+
+                  {localRecordings.length === 0 ? (
+                    <div className="text-xs text-emerald-400 bg-emerald-950/30 border border-emerald-900/50 rounded-xl px-3 py-2.5 font-medium">
+                      No local recordings on disk — storage is clean.
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {localRecordings.map((rec) => {
+                        const mb = (Math.max(1, rec.sizeBytes || 0) / (1024 * 1024)).toFixed(1);
+                        const busy = recordingActionId.endsWith(`:${rec.fileName}`);
+                        return (
+                          <div
+                            key={rec.fileName}
+                            className="bg-slate-900 border border-slate-800 rounded-xl p-3 space-y-2"
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <p className="text-xs font-bold text-slate-100 truncate">
+                                  {rec.committeeName}
+                                </p>
+                                <p className="text-[10px] font-mono text-slate-400 truncate">
+                                  {new Date(rec.createdAt).toLocaleString()} · {mb} MB · Expires in{' '}
+                                  {rec.daysRemaining}d
+                                </p>
+                              </div>
+                            </div>
+                            {rec.lastError && (
+                              <p className="text-[10px] font-mono text-rose-300 bg-rose-950/40 border border-rose-900/50 rounded-lg px-2 py-1 break-words">
+                                {rec.lastError}
+                              </p>
+                            )}
+                            <div className="grid grid-cols-3 gap-1.5">
+                              <button
+                                onClick={() => handleUploadLocalRecording(rec)}
+                                disabled={Boolean(recordingActionId)}
+                                className="py-1.5 px-2 bg-teal-900/60 hover:bg-teal-800 border border-teal-700 text-teal-200 text-[11px] font-bold rounded-lg flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50"
+                              >
+                                <CloudUpload className="w-3 h-3" />
+                                {busy && recordingActionId.startsWith('upload:')
+                                  ? 'Uploading…'
+                                  : 'Upload'}
+                              </button>
+                              <button
+                                onClick={() => handleExportLocalRecording(rec)}
+                                disabled={Boolean(recordingActionId)}
+                                className="py-1.5 px-2 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[11px] font-bold rounded-lg flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50"
+                              >
+                                <Download className="w-3 h-3" /> Export
+                              </button>
+                              <button
+                                onClick={() => handleDeleteLocalRecording(rec)}
+                                disabled={Boolean(recordingActionId)}
+                                className="py-1.5 px-2 bg-rose-950/60 hover:bg-rose-900 border border-rose-900 text-rose-300 text-[11px] font-bold rounded-lg flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50"
+                              >
+                                <Trash2 className="w-3 h-3" /> Delete
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+
+                      <button
+                        onClick={handlePurgeAllLocalRecordings}
+                        disabled={Boolean(recordingActionId)}
+                        className={`w-full py-2 font-bold text-xs uppercase tracking-wider rounded-xl flex items-center justify-center gap-2 cursor-pointer transition disabled:opacity-50 ${
+                          confirmPurgeAll
+                            ? 'bg-rose-600 text-white border border-rose-500'
+                            : 'bg-rose-950/50 hover:bg-rose-950 border border-rose-900/60 text-rose-300'
+                        }`}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        {confirmPurgeAll
+                          ? 'Tap Again to Purge All Local Files'
+                          : 'Purge All Local Recordings'}
+                      </button>
+                    </div>
+                  )}
                 </div>
               </div>
             </div>
