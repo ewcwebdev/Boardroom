@@ -35,6 +35,7 @@ jobs:
           Write-Output "version=$ver" >> $env:GITHUB_OUTPUT
           Write-Output "tag=$tag" >> $env:GITHUB_OUTPUT
 
+          $ErrorActionPreference = 'Continue'
           $null = gh release view $tag 2>$null
           if ($LASTEXITCODE -eq 0) {
             Write-Output "exists=true" >> $env:GITHUB_OUTPUT
@@ -43,6 +44,8 @@ jobs:
             Write-Output "exists=false" >> $env:GITHUB_OUTPUT
             Write-Host "Release $tag does not exist yet — will build and publish."
           }
+          $global:LASTEXITCODE = 0
+          exit 0
 
       - name: Install dependencies
         if: steps.version_check.outputs.exists == 'false' || github.event_name == 'workflow_dispatch'

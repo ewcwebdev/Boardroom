@@ -1,7 +1,7 @@
 {
   "name": "ewc-boardroom",
   "private": true,
-  "version": "1.0.1",
+  "version": "1.0.2",
   "type": "commonjs",
   "main": "electron/main.js",
   "scripts": {
@@ -35,7 +35,8 @@
       {
         "provider": "github",
         "owner": "ewcwebdev",
-        "repo": "Boardroom"
+        "repo": "Boardroom",
+        "releaseType": "release"
       }
     ]
   },

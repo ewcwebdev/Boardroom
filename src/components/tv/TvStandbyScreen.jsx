@@ -3,7 +3,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { Calendar, Clock } from 'lucide-react';
 import ewcLogo from '../../assets/ewc-logo.png';
 
-const EVENTS_PER_PAGE = 3;
+const MEETINGS_PER_PAGE = 2;
 
 function formatTime12Hour(rawTime) {
   if (!rawTime) return '';
@@ -147,13 +147,22 @@ function renderFormattedBlocks(rawBody) {
   return blocks;
 }
 
-function AnnouncementSlide({ announcement, totalAnnouncements, onAdvance }) {
+function AnnouncementSlide({
+  announcement,
+  totalAnnouncements,
+  onAdvance,
+  onAutoScrollChange,
+}) {
   const viewportRef = useRef(null);
   const contentRef = useRef(null);
   const [isAutoScrolling, setIsAutoScrolling] = useState(false);
 
   const normalizedBody = normalizeAnnouncementText(announcement?.body);
   const isShortBody = normalizedBody.length > 0 && normalizedBody.length <= 240;
+
+  useEffect(() => {
+    onAutoScrollChange?.(isAutoScrolling);
+  }, [isAutoScrolling, onAutoScrollChange]);
 
   useEffect(() => {
     const viewportEl = viewportRef.current;
@@ -184,7 +193,7 @@ function AnnouncementSlide({ announcement, totalAnnouncements, onAdvance }) {
       }
 
       setIsAutoScrolling(true);
-      const speedPxPerSec = 36;
+      const speedPxPerSec = 32;
       const runCycle = () => {
         if (cancelled) return;
         let currentOffset = 0;
@@ -243,31 +252,17 @@ function AnnouncementSlide({ announcement, totalAnnouncements, onAdvance }) {
   }, [announcement?.id, announcement?.body, announcement?.title, totalAnnouncements, onAdvance]);
 
   return (
-    <div className="h-full bg-white/5 border border-white/10 rounded-2xl p-6 xl:p-8 flex flex-col min-h-0">
-      <div className="flex items-start justify-between gap-4 pb-4 mb-4 border-b border-white/10 shrink-0">
-        <p className="text-2xl xl:text-3xl font-extrabold text-white leading-snug pb-0.5">
-          {announcement.title}
-        </p>
-        <div className="flex items-center gap-2 shrink-0 pt-1">
-          {isAutoScrolling && (
-            <span className="text-[11px] font-bold uppercase tracking-wider px-2.5 py-1 rounded-full bg-white/10 text-slate-200">
-              Auto-scrolling
-            </span>
-          )}
-          {announcement.committee && (
-            <span className="text-xs font-bold uppercase tracking-wider px-3 py-1 rounded-full bg-ewc-mint/20 text-ewc-mint">
-              {announcement.committee}
-            </span>
-          )}
-        </div>
-      </div>
+    <div className="h-full flex flex-col min-h-0">
+      <h3 className="text-2xl xl:text-4xl font-black text-white leading-tight mb-3 xl:mb-4 shrink-0">
+        {announcement.title}
+      </h3>
 
       <div ref={viewportRef} className="flex-1 overflow-hidden min-h-0 pr-1 relative">
         <div
           ref={contentRef}
           style={{ willChange: 'transform' }}
-          className={`space-y-4 ${
-            isShortBody ? 'text-xl xl:text-2xl' : 'text-lg xl:text-xl'
+          className={`space-y-3 xl:space-y-4 ${
+            isShortBody ? 'text-xl xl:text-2xl' : 'text-lg xl:text-2xl'
           }`}
         >
           {renderFormattedBlocks(announcement.body)}
@@ -285,8 +280,10 @@ export default function TvStandbyScreen({
   signage = { announcements: [], upcomingEvents: [] },
 }) {
   const [clockState, setClockState] = useState({ dateStr: '', timeStr: '' });
+  const [meetingPageIdx, setMeetingPageIdx] = useState(0);
   const [eventPageIdx, setEventPageIdx] = useState(0);
   const [annIdx, setAnnIdx] = useState(0);
+  const [annAutoScrolling, setAnnAutoScrolling] = useState(false);
 
   // --- WALL TV LIVE CLOCK (12-HOUR AM/PM) ---
   useEffect(() => {
@@ -294,8 +291,8 @@ export default function TvStandbyScreen({
       const now = new Date();
       setClockState({
         dateStr: now.toLocaleDateString('en-US', {
-          weekday: 'long',
-          month: 'long',
+          weekday: 'short',
+          month: 'short',
           day: 'numeric',
           year: 'numeric',
         }),
@@ -311,10 +308,24 @@ export default function TvStandbyScreen({
     return () => clearInterval(timer);
   }, []);
 
-  // --- AUTO-CYCLE UPCOMING EVENTS CAROUSEL (10s) ---
+  const hasTodaysMeetings = todaysMeetings.length > 0;
+  const totalMeetingPages = Math.max(1, Math.ceil(todaysMeetings.length / MEETINGS_PER_PAGE));
+
+  useEffect(() => {
+    if (totalMeetingPages <= 1) {
+      setMeetingPageIdx(0);
+      return;
+    }
+    const timer = setInterval(() => {
+      setMeetingPageIdx((prev) => (prev + 1) % totalMeetingPages);
+    }, 8000);
+    return () => clearInterval(timer);
+  }, [totalMeetingPages]);
+
+  const eventsPerPage = hasTodaysMeetings ? 3 : 4;
   const totalEventPages = Math.max(
     1,
-    Math.ceil((signage.upcomingEvents?.length || 0) / EVENTS_PER_PAGE)
+    Math.ceil((signage.upcomingEvents?.length || 0) / eventsPerPage)
   );
   useEffect(() => {
     if (totalEventPages <= 1) {
@@ -343,11 +354,14 @@ export default function TvStandbyScreen({
 
   const hasSignage =
     (signage.upcomingEvents?.length || 0) > 0 || totalAnnouncements > 0;
-  const hasTodaysMeetings = todaysMeetings.length > 0;
 
+  const visibleMeetings = todaysMeetings.slice(
+    meetingPageIdx * MEETINGS_PER_PAGE,
+    meetingPageIdx * MEETINGS_PER_PAGE + MEETINGS_PER_PAGE
+  );
   const visibleEvents = (signage.upcomingEvents || []).slice(
-    eventPageIdx * EVENTS_PER_PAGE,
-    eventPageIdx * EVENTS_PER_PAGE + EVENTS_PER_PAGE
+    eventPageIdx * eventsPerPage,
+    eventPageIdx * eventsPerPage + eventsPerPage
   );
   const activeAnnouncement = announcements[annIdx] || null;
 
@@ -357,66 +371,100 @@ export default function TvStandbyScreen({
       initial={{ opacity: 0, scale: 0.98 }}
       animate={{ opacity: 1, scale: 1 }}
       exit={{ opacity: 0, scale: 1.02 }}
-      className="w-full h-full flex flex-col justify-between z-10"
+      className="w-full h-full flex flex-col z-10 overflow-hidden"
     >
-      {/* TOP BRANDING HEADER */}
-      <div className="px-10 pt-8 pb-5 border-b border-white/10 flex items-center justify-between gap-6 shrink-0">
-        <div className="flex items-center gap-5 min-w-0">
+      {/* COMPACT SINGLE-ROW HEADER (Logo + Title Left • Date & Clock Right) */}
+      <div className="px-6 xl:px-8 py-2.5 xl:py-3.5 bg-black/25 backdrop-blur-md border-b border-white/10 flex items-center justify-between gap-4 shrink-0">
+        <div className="flex items-center gap-3.5 min-w-0">
           <img
             src={ewcLogo}
             alt="East Whitby Co-op"
-            className="w-16 h-16 xl:w-20 xl:h-20 object-contain drop-shadow-2xl shrink-0"
+            className="w-9 h-9 xl:w-12 xl:h-12 object-contain drop-shadow-xl shrink-0"
           />
-          <div className="min-w-0">
-            <h1 className="text-3xl xl:text-5xl font-extrabold tracking-wide leading-tight pb-1.5 truncate">
-              East Whitby Co-operative Homes
-            </h1>
-            <p className="text-sm xl:text-lg text-ewc-mint tracking-widest uppercase font-semibold">
-              Boardroom Standby Display
-            </p>
+          <h1 className="text-xl xl:text-3xl font-extrabold tracking-tight text-white truncate">
+            East Whitby Co-operative Homes
+          </h1>
+        </div>
+
+        <div className="flex items-center gap-4 shrink-0">
+          <div className="flex items-center gap-2 text-xs xl:text-base font-semibold text-ewc-mint/90 whitespace-nowrap">
+            <Calendar className="w-4 h-4 xl:w-5 xl:h-5 text-ewc-mint shrink-0" />
+            <span>{clockState.dateStr}</span>
+          </div>
+          <div className="w-px h-5 bg-white/15" />
+          <div className="flex items-center gap-2 text-xl xl:text-3xl font-black tracking-tight text-white tabular-nums whitespace-nowrap">
+            <Clock className="w-5 h-5 xl:w-6 xl:h-6 text-ewc-mint shrink-0" />
+            <span>{clockState.timeStr}</span>
           </div>
         </div>
       </div>
 
-      {/* MAIN CONTENT AREA */}
-      <div className="flex-1 flex flex-col px-10 py-6 gap-5 min-h-0 overflow-hidden">
-        {hasTodaysMeetings && (
-          <div className="bg-ewc-mint/15 border border-ewc-mint/40 rounded-2xl px-6 py-4 flex items-center gap-5 shrink-0 overflow-hidden">
-            <div className="flex items-center gap-2.5 text-ewc-mint font-black uppercase tracking-widest text-xs xl:text-sm shrink-0 border-r border-ewc-mint/30 pr-5">
-              <Calendar className="w-5 h-5" />
-              <span>Today in the Boardroom</span>
-            </div>
-            <div className="flex items-center gap-4 overflow-x-auto min-w-0">
-              {todaysMeetings.map((m) => (
-                <div
-                  key={m.id}
-                  className="bg-black/30 border border-white/15 rounded-xl px-4 py-2 flex items-center gap-3 shrink-0"
-                >
-                  <span className="text-xs font-black uppercase tracking-wider px-2.5 py-0.5 rounded-md bg-ewc-mint text-ewc-dark">
-                    {m.committee}
-                  </span>
-                  <span className="text-base xl:text-lg font-bold text-white">{m.title}</span>
+      {/* FULL-HEIGHT MAIN CONTENT GRID */}
+      {hasSignage || hasTodaysMeetings ? (
+        <div className="flex-1 grid grid-cols-12 px-6 xl:px-8 py-4 xl:py-5 gap-4 xl:gap-6 min-h-0 overflow-hidden">
+          {/* LEFT SIDEBAR (4 COLS): TODAY IN BOARDROOM + UPCOMING EVENTS */}
+          <div className="col-span-4 flex flex-col gap-3.5 xl:gap-4 min-h-0 overflow-hidden">
+            {hasTodaysMeetings && (
+              <div className="bg-ewc-mint/15 border border-ewc-mint/35 rounded-2xl p-3.5 xl:p-4 shrink-0 overflow-hidden">
+                <div className="flex items-center justify-between gap-2 mb-2.5">
+                  <h2 className="text-[11px] xl:text-xs font-black uppercase tracking-widest text-ewc-mint flex items-center gap-2">
+                    <Calendar className="w-4 h-4 shrink-0" />
+                    <span>Today in the Boardroom</span>
+                  </h2>
+                  {totalMeetingPages > 1 && (
+                    <div className="flex items-center gap-1 shrink-0">
+                      {Array.from({ length: totalMeetingPages }).map((_, idx) => (
+                        <span
+                          key={idx}
+                          className={`h-1.5 rounded-full transition-all duration-300 ${
+                            idx === meetingPageIdx ? 'w-4 bg-ewc-mint' : 'w-1.5 bg-white/25'
+                          }`}
+                        />
+                      ))}
+                    </div>
+                  )}
                 </div>
-              ))}
-            </div>
-          </div>
-        )}
 
-        {hasSignage ? (
-          <div className="flex-1 grid grid-cols-12 gap-7 min-h-0 overflow-hidden">
-            {/* UPCOMING EVENTS (AUTO-CYCLING 3 PER PAGE) */}
-            <div className="col-span-5 bg-black/25 backdrop-blur-md border border-white/10 rounded-3xl p-7 flex flex-col min-h-0">
-              <div className="flex items-center justify-between gap-3 mb-5 shrink-0">
-                <h2 className="text-base xl:text-xl font-black uppercase tracking-widest text-ewc-mint flex items-center gap-2.5">
-                  <Calendar className="w-5 h-5" /> Upcoming Events
+                <AnimatePresence mode="wait">
+                  <motion.div
+                    key={`today-page-${meetingPageIdx}`}
+                    initial={{ opacity: 0, y: 6 }}
+                    animate={{ opacity: 1, y: 0, transition: { duration: 0.3 } }}
+                    exit={{ opacity: 0, y: -6, transition: { duration: 0.25 } }}
+                    className="space-y-2"
+                  >
+                    {visibleMeetings.map((m) => (
+                      <div
+                        key={m.id}
+                        className="bg-black/25 border border-white/10 rounded-xl px-3 py-2 flex flex-col gap-0.5"
+                      >
+                        <span className="text-[10px] xl:text-xs font-black uppercase tracking-wider text-ewc-mint truncate">
+                          {m.committee}
+                        </span>
+                        <span className="text-sm xl:text-base font-bold text-white leading-snug truncate">
+                          {m.title}
+                        </span>
+                      </div>
+                    ))}
+                  </motion.div>
+                </AnimatePresence>
+              </div>
+            )}
+
+            {/* UPCOMING EVENTS */}
+            <div className="flex-1 min-h-0 bg-black/25 backdrop-blur-md border border-white/10 rounded-2xl p-4 xl:p-5 flex flex-col overflow-hidden">
+              <div className="flex items-center justify-between gap-2 mb-3 shrink-0">
+                <h2 className="text-xs xl:text-sm font-black uppercase tracking-widest text-ewc-mint flex items-center gap-2">
+                  <Calendar className="w-4 h-4 shrink-0" />
+                  <span>Upcoming Events</span>
                 </h2>
                 {totalEventPages > 1 && (
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-1.5 shrink-0">
                     {Array.from({ length: totalEventPages }).map((_, idx) => (
                       <span
                         key={idx}
-                        className={`h-2 rounded-full transition-all duration-300 ${
-                          idx === eventPageIdx ? 'w-6 bg-ewc-mint' : 'w-2 bg-white/25'
+                        className={`h-1.5 rounded-full transition-all duration-300 ${
+                          idx === eventPageIdx ? 'w-5 bg-ewc-mint' : 'w-1.5 bg-white/25'
                         }`}
                       />
                     ))}
@@ -424,14 +472,14 @@ export default function TvStandbyScreen({
                 )}
               </div>
 
-              <div className="flex-1 relative overflow-hidden">
+              <div className="flex-1 relative overflow-hidden min-h-0">
                 <AnimatePresence mode="wait">
                   <motion.div
                     key={`ev-page-${eventPageIdx}`}
-                    initial={{ opacity: 0, y: 12 }}
-                    animate={{ opacity: 1, y: 0, transition: { duration: 0.4 } }}
-                    exit={{ opacity: 0, y: -12, transition: { duration: 0.3 } }}
-                    className="space-y-4"
+                    initial={{ opacity: 0, y: 10 }}
+                    animate={{ opacity: 1, y: 0, transition: { duration: 0.35 } }}
+                    exit={{ opacity: 0, y: -10, transition: { duration: 0.25 } }}
+                    className="space-y-2.5 xl:space-y-3"
                   >
                     {visibleEvents.length > 0 ? (
                       visibleEvents.map((ev) => {
@@ -440,17 +488,17 @@ export default function TvStandbyScreen({
                         return (
                           <div
                             key={ev.id}
-                            className="bg-white/5 border border-white/10 rounded-2xl p-4 xl:p-5"
+                            className="bg-white/5 border border-white/10 rounded-xl px-3.5 py-2.5 xl:px-4 xl:py-3.5"
                           >
-                            <p className="text-xs xl:text-sm font-bold text-ewc-mint uppercase tracking-wider">
+                            <p className="text-[11px] xl:text-xs font-bold text-ewc-mint uppercase tracking-wider">
                               {dateStr}
                               {timeStr ? ` • ${timeStr}` : ''}
                             </p>
-                            <p className="text-xl xl:text-2xl font-bold text-white mt-1 leading-snug">
+                            <p className="text-base xl:text-xl font-bold text-white leading-snug mt-0.5 line-clamp-2">
                               {ev.title}
                             </p>
                             {ev.location && (
-                              <p className="text-sm xl:text-base text-slate-300 mt-1 leading-snug pb-0.5 truncate">
+                              <p className="text-xs xl:text-sm text-slate-300 mt-0.5 truncate">
                                 {ev.location}
                               </p>
                             )}
@@ -458,7 +506,7 @@ export default function TvStandbyScreen({
                         );
                       })
                     ) : (
-                      <p className="text-lg text-slate-400 italic mt-4">
+                      <p className="text-sm xl:text-base text-slate-400 italic mt-2">
                         No upcoming scheduled events.
                       </p>
                     )}
@@ -466,91 +514,92 @@ export default function TvStandbyScreen({
                 </AnimatePresence>
               </div>
             </div>
+          </div>
 
-            {/* COMMUNITY ANNOUNCEMENTS (1 FULL-HEIGHT FORMATTED & AUTO-SCROLLING SLIDE AT A TIME) */}
-            <div className="col-span-7 bg-black/25 backdrop-blur-md border border-white/10 rounded-3xl p-7 flex flex-col min-h-0">
-              <div className="flex items-center justify-between gap-3 mb-5 shrink-0">
-                <h2 className="text-base xl:text-xl font-black uppercase tracking-widest text-ewc-mint">
+          {/* RIGHT HERO COLUMN (8 COLS): FLATTENED FULL-HEIGHT ANNOUNCEMENTS */}
+          <div className="col-span-8 bg-black/25 backdrop-blur-md border border-white/10 rounded-2xl p-5 xl:p-7 flex flex-col min-h-0 overflow-hidden">
+            <div className="flex items-center justify-between gap-3 pb-3 mb-3 border-b border-white/10 shrink-0">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <h2 className="text-xs xl:text-sm font-black uppercase tracking-widest text-ewc-mint shrink-0">
                   Community Announcements
                 </h2>
-                {totalAnnouncements > 1 && (
-                  <div className="flex items-center gap-2.5">
-                    <span className="text-xs font-bold text-slate-300 tabular-nums">
-                      {annIdx + 1} / {totalAnnouncements}
-                    </span>
-                    <div className="flex items-center gap-1.5">
-                      {announcements.map((_, idx) => (
-                        <span
-                          key={idx}
-                          className={`h-2 rounded-full transition-all duration-300 ${
-                            idx === annIdx ? 'w-6 bg-ewc-mint' : 'w-2 bg-white/25'
-                          }`}
-                        />
-                      ))}
-                    </div>
-                  </div>
+                {activeAnnouncement?.committee && (
+                  <span className="text-[10px] xl:text-xs font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-ewc-mint/20 text-ewc-mint truncate">
+                    {activeAnnouncement.committee}
+                  </span>
+                )}
+                {annAutoScrolling && (
+                  <span className="text-[10px] xl:text-xs font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-white/10 text-slate-200 shrink-0">
+                    Auto-scrolling
+                  </span>
                 )}
               </div>
 
-              <div className="flex-1 relative overflow-hidden min-h-0">
-                <AnimatePresence mode="wait">
-                  {activeAnnouncement ? (
-                    <motion.div
-                      key={`ann-slide-${activeAnnouncement.id || annIdx}`}
-                      initial={{ opacity: 0, y: 12 }}
-                      animate={{ opacity: 1, y: 0, transition: { duration: 0.4 } }}
-                      exit={{ opacity: 0, y: -12, transition: { duration: 0.3 } }}
-                      className="h-full"
-                    >
-                      <AnnouncementSlide
-                        announcement={activeAnnouncement}
-                        totalAnnouncements={totalAnnouncements}
-                        onAdvance={handleAdvanceAnnouncement}
+              {totalAnnouncements > 1 && (
+                <div className="flex items-center gap-2.5 shrink-0">
+                  <span className="text-xs font-bold text-slate-300 tabular-nums">
+                    {annIdx + 1} / {totalAnnouncements}
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    {announcements.map((_, idx) => (
+                      <span
+                        key={idx}
+                        className={`h-2 rounded-full transition-all duration-300 ${
+                          idx === annIdx ? 'w-6 bg-ewc-mint' : 'w-2 bg-white/25'
+                        }`}
                       />
-                    </motion.div>
-                  ) : (
-                    <div className="h-full flex flex-col items-center justify-center text-center py-8 opacity-85">
-                      <img
-                        src={ewcLogo}
-                        alt="East Whitby Co-op"
-                        className="w-44 h-44 object-contain mb-4"
-                      />
-                      <p className="text-xl text-slate-300">
-                        Select a committee room on the boardroom touchscreen to start a meeting.
-                      </p>
-                    </div>
-                  )}
-                </AnimatePresence>
-              </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="flex-1 relative overflow-hidden min-h-0">
+              <AnimatePresence mode="wait">
+                {activeAnnouncement ? (
+                  <motion.div
+                    key={`ann-slide-${activeAnnouncement.id || annIdx}`}
+                    initial={{ opacity: 0, y: 10 }}
+                    animate={{ opacity: 1, y: 0, transition: { duration: 0.35 } }}
+                    exit={{ opacity: 0, y: -10, transition: { duration: 0.25 } }}
+                    className="h-full"
+                  >
+                    <AnnouncementSlide
+                      announcement={activeAnnouncement}
+                      totalAnnouncements={totalAnnouncements}
+                      onAdvance={handleAdvanceAnnouncement}
+                      onAutoScrollChange={setAnnAutoScrolling}
+                    />
+                  </motion.div>
+                ) : (
+                  <div className="h-full flex flex-col items-center justify-center text-center py-8 opacity-85">
+                    <img
+                      src={ewcLogo}
+                      alt="East Whitby Co-op"
+                      className="w-40 h-40 xl:w-48 xl:h-48 object-contain mb-4"
+                    />
+                    <p className="text-lg xl:text-xl text-slate-300">
+                      Select a committee room on the boardroom touchscreen to start a meeting.
+                    </p>
+                  </div>
+                )}
+              </AnimatePresence>
             </div>
           </div>
-        ) : (
-          <div className="flex-1 flex flex-col items-center justify-center text-center">
-            <img
-              src={ewcLogo}
-              alt="East Whitby Co-op"
-              className="w-64 h-64 xl:w-80 xl:h-80 drop-shadow-2xl mb-6 object-contain"
-            />
-            <div className="h-1 w-32 bg-ewc-mint rounded-full mb-6" />
-            <p className="text-xl xl:text-2xl text-slate-200 max-w-2xl">
-              Select a committee room on the boardroom touchscreen to start a video conference.
-            </p>
-          </div>
-        )}
-      </div>
-
-      {/* CLEAN 2-SIDED BOTTOM BAR (Date Left • Clock Right) */}
-      <div className="px-10 py-4 bg-black/35 backdrop-blur-md border-t border-white/10 flex items-center justify-between gap-6 shrink-0">
-        <div className="flex items-center gap-3 text-slate-200 text-lg xl:text-2xl font-semibold whitespace-nowrap">
-          <Calendar className="w-5 h-5 text-ewc-mint shrink-0" />
-          <span>{clockState.dateStr}</span>
         </div>
-
-        <div className="flex items-center gap-3 text-white text-2xl xl:text-4xl font-black tracking-tight tabular-nums whitespace-nowrap">
-          <Clock className="w-6 h-6 text-ewc-mint shrink-0" />
-          <span>{clockState.timeStr}</span>
+      ) : (
+        <div className="flex-1 flex flex-col items-center justify-center text-center px-10">
+          <img
+            src={ewcLogo}
+            alt="East Whitby Co-op"
+            className="w-56 h-56 xl:w-72 xl:h-72 drop-shadow-2xl mb-6 object-contain"
+          />
+          <div className="h-1 w-32 bg-ewc-mint rounded-full mb-6" />
+          <p className="text-xl xl:text-2xl text-slate-200 max-w-2xl">
+            Select a committee room on the boardroom touchscreen to start a video conference.
+          </p>
         </div>
-      </div>
+      )}
     </motion.div>
   );
 }
