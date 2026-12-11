@@ -10,6 +10,10 @@ const DEFAULT_CONFIG = {
   kioskApiKeyPlain: '',
   adminPin: '9999',
   swapDisplays: false,
+  touchDisplayId: '',
+  touchDisplayLabel: '',
+  tvDisplayId: '',
+  tvDisplayLabel: '',
   uiZoom: 1.0,
   volume: 85,
   preferredMicLabel: '',
@@ -54,6 +58,10 @@ function getPublicConfig(rawCfg = loadRawConfig()) {
     hasKioskApiKey,
     adminPin: rawCfg.adminPin || '9999',
     swapDisplays: Boolean(rawCfg.swapDisplays),
+    touchDisplayId: String(rawCfg.touchDisplayId || ''),
+    touchDisplayLabel: String(rawCfg.touchDisplayLabel || ''),
+    tvDisplayId: String(rawCfg.tvDisplayId || ''),
+    tvDisplayLabel: String(rawCfg.tvDisplayLabel || ''),
     uiZoom: Number(rawCfg.uiZoom || 1.0),
     volume: Number(rawCfg.volume ?? 85),
     preferredMicLabel: String(rawCfg.preferredMicLabel || ''),
@@ -85,6 +93,18 @@ function saveConfigPatch(patch = {}) {
   }
   if (patch.swapDisplays !== undefined) {
     next.swapDisplays = Boolean(patch.swapDisplays);
+  }
+  if (patch.touchDisplayId !== undefined) {
+    next.touchDisplayId = String(patch.touchDisplayId || '');
+  }
+  if (patch.touchDisplayLabel !== undefined) {
+    next.touchDisplayLabel = String(patch.touchDisplayLabel || '');
+  }
+  if (patch.tvDisplayId !== undefined) {
+    next.tvDisplayId = String(patch.tvDisplayId || '');
+  }
+  if (patch.tvDisplayLabel !== undefined) {
+    next.tvDisplayLabel = String(patch.tvDisplayLabel || '');
   }
   if (patch.uiZoom !== undefined) {
     next.uiZoom = Math.max(0.75, Math.min(1.25, Number(patch.uiZoom) || 1.0));

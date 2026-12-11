@@ -372,6 +372,30 @@ export default function AdminCenterDrawer({
                   >
                     Swap Touchscreen ↔ Wall TV Screens ({kioskConfig.swapDisplays ? 'Swapped' : 'Default'})
                   </button>
+                  <div className="bg-slate-900 border border-slate-800 rounded-xl px-3 py-2.5 text-[11px] space-y-1">
+                    <div className="flex items-center justify-between gap-2 pb-1 border-b border-slate-800">
+                      <span className="font-bold uppercase tracking-wider text-slate-400">
+                        Active Monitor Assignment
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-ewc-mint/15 text-ewc-mint">
+                        {kioskConfig.displayMatchMode === 'pinned'
+                          ? 'Hardware Pinned'
+                          : kioskConfig.displayMatchMode === 'touch-detected'
+                          ? 'Auto-Detected (Touch)'
+                          : kioskConfig.displayMatchMode === 'tv-label-detected'
+                          ? 'Auto-Detected (TV Name)'
+                          : 'Default Order'}
+                      </span>
+                    </div>
+                    <p className="text-slate-300 truncate">
+                      <span className="text-slate-500 font-semibold">Touchscreen:</span>{' '}
+                      {kioskConfig.touchDisplaySummary || 'Primary Display'}
+                    </p>
+                    <p className="text-slate-300 truncate">
+                      <span className="text-slate-500 font-semibold">Wall TV:</span>{' '}
+                      {kioskConfig.tvDisplaySummary || 'Secondary Display'}
+                    </p>
+                  </div>
                   <div className="space-y-1">
                     <div className="flex justify-between text-xs">
                       <span className="font-bold text-slate-400 uppercase">Touchscreen UI Scale</span>
